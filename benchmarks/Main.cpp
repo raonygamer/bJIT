@@ -249,6 +249,17 @@ namespace bjit::benchmarks
                     ebx = 123;
                 ebx += ecx;
             }) },
+                { "guard load", &Program::GuardLoad, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t& eax, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                if (ecx & 4)
+                    eax = ecx;
+                ebx += eax;
+            }) },
+                { "guard store", &Program::GuardStore, n(20e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                if (ecx & 1)
+                    ebx += 0x3f800000;
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;

@@ -1685,6 +1685,38 @@ namespace bjit::tests
             }, { { 0, 7, 0, 1 }, 0x95, AllFlags | 16 });
         });
 
+        const TestCase ConditionalMemory("Skipped memory operations leave the destination and cached addresses alone", []
+        {
+            Expect("skip null load before accumulator update", { 5, 0, Buffer, 0 }, 9, [](A& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::ebx, x86::ebx);
+                a.jz(done);
+                a.mov(x86::eax, x86::dword_ptr(x86::ebx));
+                a.bind(done);
+                a.add(x86::eax, x86::dword_ptr(x86::ecx));
+            }, { { 14, 0, Buffer, 0 }, 0, AllFlags, 9 });
+            Expect("skip global store before global load", { 17, 0, 0, 0 }, 9, [](A& a)
+            {
+                const auto done = a.new_label();
+                a.cmp(x86::eax, 17);
+                a.je(done);
+                a.mov(x86::dword_ptr(Buffer), x86::eax);
+                a.bind(done);
+                a.mov(x86::ebx, x86::dword_ptr(Buffer));
+            }, { { 17, 9, 0, 0 }, 0x44, AllFlags, 9 });
+            Expect("unordered comparison skips scalar store", { 0x7fc00000, Buffer, 0, 0 }, 9, [](A& a)
+            {
+                const auto done = a.new_label();
+                a.movd(x86::xmm0, x86::eax);
+                a.ucomiss(x86::xmm0, x86::xmm0);
+                a.jbe(done);
+                a.movss(x86::dword_ptr(x86::ebx), x86::xmm0);
+                a.bind(done);
+                a.add(x86::edx, x86::dword_ptr(x86::ebx));
+            }, { { 0x7fc00000, Buffer, 0, 9 }, 4, AllFlags, 9 });
+        });
+
         const TestCase Conditions("Conditions read the flags as the i386 does", []
         {
             // SETcc for each condition after a CMP, into the bytes of EBX and EDX.

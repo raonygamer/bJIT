@@ -1546,7 +1546,7 @@ namespace bjit::translate
                 const auto next = ins.GetNextAddress();
                 const auto taken = next + std::uint32_t(args[0].imm.value.s);
                 if (selection && !directBranch)
-                    return; // CSEL at the following MOV consumes the condition.
+                    return; // The assignment consumes this condition at the join.
                 if (loopBranch)
                 {
                     const auto& previous = decoded[loopBranch->Source];
@@ -3350,6 +3350,9 @@ namespace bjit::translate
             /// @param memory Guest memory operand.
             void Environment(ZydisMnemonic op, const ZydisDecodedOperand& memory);
 
+            /// Emit the assignment on the fallthrough of a short branch.
+            void ConditionalAssignment();
+
             /// Reconciles the floating register allocation with the inter-block ABI.
             void NormalizeFP();
             /// @return True if this was a supported floating instruction.
@@ -3407,6 +3410,11 @@ namespace bjit::translate
             const auto* args = ins.Operands.data();
             const auto& dst = args[0];
             const auto& src = args[1];
+            if (selection && (op == ZYDIS_MNEMONIC_MOV || op == ZYDIS_MNEMONIC_MOVSS))
+            {
+                ConditionalAssignment();
+                return;
+            }
             if (extendedSet)
             {
                 extendedSet = false;
@@ -3515,12 +3523,6 @@ namespace bjit::translate
             case ZYDIS_MNEMONIC_MOV:
             case ZYDIS_MNEMONIC_MOVNTI:
             case ZYDIS_MNEMONIC_MOVZX:
-                if (selection)
-                {
-                    const auto out = Register(dst.reg.value);
-                    a.csel(out, out, Read(src, w8), *selection);
-                    return;
-                }
                 if (copySource)
                     return;
                 switch (vectorScan)
@@ -4105,7 +4107,7 @@ namespace bjit::translate
         }
 
         /// @param producer Comparison whose NZCV reaches the branch.
-        /// @param jump Branch skipping a single register assignment.
+        /// @param jump Branch skipping a single assignment.
         /// @param live Guest flags read after both paths rejoin.
         /// @return Condition selecting the original destination value.
         std::optional<CondCode> KeepCondition(const DecodedInstruction& producer, const ZydisDecodedInstruction& jump, unsigned live)
@@ -4130,8 +4132,9 @@ namespace bjit::translate
 
         /// @param block Unmodified guest instruction boundaries.
         /// @param options Includes observer boundaries and the T2 switch.
+        /// @param marks Keep stores with shared write marks on separate paths.
         /// @return Output flags needed before the next unconditional overwrite.
-        std::array<FlagPlan, Translator::MaxBlockInstructions> LiveFlags(std::span<const DecodedInstruction> block, const Options& options)
+        std::array<FlagPlan, Translator::MaxBlockInstructions> LiveFlags(std::span<const DecodedInstruction> block, const Options& options, std::span<const WritePlan> marks)
         {
             const bool debug = options.Debug;
             std::array<FlagPlan, Translator::MaxBlockInstructions> after{};
@@ -4224,7 +4227,7 @@ namespace bjit::translate
                     {
                         const auto& producer = block[*source];
                         const auto op = producer.Instruction.mnemonic;
-                        if (options.T2 && i + 1 < block.size() && aarch64::SkipsAssignment(ins, block[i + 1]))
+                        if (options.T2 && i + 1 < block.size() && marks[i + 1].Mark == WritePlan::Kind::Own && aarch64::SkipsAssignment(ins, block[i + 1]))
                         {
                             if (const auto keep = KeepCondition(producer, instruction, live))
                             {
@@ -4401,8 +4404,8 @@ namespace bjit::translate
         Assembler a(result.Code.get());
         result.IndirectCheck = EmitIndirectEntry(a, entry);
         BlockBuilder builder(a, *this, result, decoded, stubs.GetExitAddress(), based, recordSpans.load(std::memory_order_relaxed));
-        const auto live = LiveFlags(decoded, options);
         const auto marks = WritePlan::Plan(decoded);
+        const auto live = LiveFlags(decoded, options, marks);
         std::vector<StackForwarding::Action> actions;
         if (options.T2)
         {
@@ -4667,6 +4670,44 @@ namespace bjit::translate
         }
         }
         return false;
+    }
+
+    void BlockBuilder::ConditionalAssignment()
+    {
+        const auto& ins = decoded[index];
+        const auto& dst = ins.Operands[0];
+        const auto& src = ins.Operands[1];
+        const bool load = src.type == ZYDIS_OPERAND_TYPE_MEMORY;
+        if (!load && dst.type != ZYDIS_OPERAND_TYPE_MEMORY)
+        {
+            const auto out = Register(dst.reg.value);
+            a.csel(out, out, Read(src, w8), *selection);
+            return;
+        }
+
+        // Skip the address calculation, access and dirty marks together.
+        // Neither an address nor a stored lane is available on both paths.
+        const auto join = a.new_label();
+        a.b(*selection, join);
+        if (ins.Instruction.mnemonic == ZYDIS_MNEMONIC_MOVSS)
+        {
+            if (load)
+                a.ldr(VectorRegister(dst).s(), Access(src));
+            else
+            {
+                const auto address = Access(dst, true);
+                a.str(VectorRegister(src).s(), address);
+                Mark(dst, address);
+            }
+        }
+        else if (load)
+            Load(Register(dst.reg.value), Access(src), 32);
+        else
+            Write(dst, Read(src, w8));
+        a.bind(join);
+        globalAddress.reset();
+        offsetAfter = 0;
+        scalarStore = 0;
     }
 
     bool BlockBuilder::StorePair()

@@ -634,6 +634,32 @@ namespace bjit::benchmarks
             a.bind(second);
             a.add(x86::ebx, x86::ecx);
         }) });
+        named.push_back({ &program.GuardLoad, generator.Kernel([&]
+        {
+            const Label skip = a.new_label();
+            a.push(x86::ecx);
+            a.test(x86::cl, 4);
+            a.jz(skip);
+            a.mov(x86::eax, x86::dword_ptr(x86::esp));
+            a.bind(skip);
+            a.add(x86::ebx, x86::eax);
+            a.pop(x86::edx);
+        }) });
+        named.push_back({ &program.GuardStore, generator.Kernel([&]
+        {
+            const Label skip = a.new_label();
+            a.mov(x86::edx, MicroData + HalfBytes - 16);
+            a.mov(x86::eax, x86::ecx);
+            a.and_(x86::eax, 1);
+            a.cvtsi2ss(x86::xmm0, x86::eax);
+            a.xorps(x86::xmm1, x86::xmm1);
+            a.movss(x86::dword_ptr(x86::edx), x86::xmm1);
+            a.comiss(x86::xmm0, x86::xmm1);
+            a.jbe(skip);
+            a.movss(x86::dword_ptr(x86::edx), x86::xmm0);
+            a.bind(skip);
+            a.add(x86::ebx, x86::dword_ptr(x86::edx));
+        }) });
         named.push_back({ &program.GlobalCounter, generator.Kernel([&]
         {
             const auto counter = x86::word_ptr(MicroData + HalfBytes - 32);

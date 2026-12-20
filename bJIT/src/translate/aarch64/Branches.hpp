@@ -29,11 +29,11 @@ namespace bjit::translate::aarch64
     }
 
     /// @param jump Conditional branch immediately preceding the move.
-    /// @param move Candidate for CSEL. Neither input may fault when skipped.
+    /// @param move Candidate for a select or a guarded memory access.
     /// @return Whether the two paths rejoin after a single word assignment.
     inline bool SkipsAssignment(const DecodedInstruction& jump, const DecodedInstruction& move)
     {
-        if (jump.Instruction.meta.category != ZYDIS_CATEGORY_COND_BR || move.Instruction.mnemonic != ZYDIS_MNEMONIC_MOV ||
+        if (jump.Instruction.meta.category != ZYDIS_CATEGORY_COND_BR ||
             jump.IsBarrier() || jump.Ruled || move.IsBarrier() || move.Ruled || move.Rewritten ||
             jump.GetNextAddress() != move.Address || jump.Operands[0].imm.value.s != move.Instruction.length)
             return false;
@@ -43,7 +43,18 @@ namespace bjit::translate::aarch64
         {
             return arg.type == ZYDIS_OPERAND_TYPE_REGISTER && arg.reg.value >= ZYDIS_REGISTER_EAX && arg.reg.value <= ZYDIS_REGISTER_EDI;
         };
-        return word(dst) && (word(src) || src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE);
+        const auto op = move.Instruction.mnemonic;
+        const bool scalar = op == ZYDIS_MNEMONIC_MOVSS;
+        if (!scalar && op != ZYDIS_MNEMONIC_MOV)
+            return false;
+        if (src.type == ZYDIS_OPERAND_TYPE_MEMORY)
+            return src.size == 32 && (scalar || word(dst));
+        // Stack forwarding can stash a store for a later load. Such
+        // a load must never use a stash from the path that skipped it.
+        if (dst.type == ZYDIS_OPERAND_TYPE_MEMORY)
+            return dst.size == 32 && dst.mem.base != ZYDIS_REGISTER_ESP && dst.mem.base != ZYDIS_REGISTER_EBP &&
+                   (scalar || word(src) || src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE);
+        return !scalar && word(dst) && (word(src) || src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE);
     }
 
     /// @param prefix Instructions through the conditional jump.
