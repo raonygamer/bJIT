@@ -632,6 +632,28 @@ namespace bjit::benchmarks
             a.cvttss2si(x86::edx, x86::xmm0);
             a.add(x86::ebx, x86::edx);
         }) });
+        named.push_back({ &program.Bounds, generator.Kernel([&]
+        {
+            const Label outside = a.new_label();
+            a.mov(x86::edx, 32);
+            a.cvtsi2ss(x86::xmm1, x86::edx);
+            a.mov(x86::edx, 991);
+            a.cvtsi2ss(x86::xmm2, x86::edx);
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 1023);
+            for (const int mask : { 0, 341, 1023 })
+            {
+                if (mask)
+                    a.xor_(x86::edx, mask);
+                a.cvtsi2ss(x86::xmm0, x86::edx);
+                a.comiss(x86::xmm0, x86::xmm1);
+                a.jb(outside);
+                a.comiss(x86::xmm2, x86::xmm0);
+                a.jb(outside);
+            }
+            a.add(x86::ebx, x86::ecx);
+            a.bind(outside);
+        }) });
         named.push_back({ &program.X87, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);

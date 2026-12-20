@@ -153,6 +153,16 @@ namespace bjit::benchmarks
                 value += value;
                 ebx += static_cast<std::uint32_t>(static_cast<std::int32_t>(value));
             }) },
+                { "sse bounds", &Program::Bounds, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto inside = [](unsigned value)
+                {
+                    return value >= 32 && value <= 991;
+                };
+                const unsigned x = ecx & 1023;
+                if (inside(x) && inside(x ^ 341) && inside(x ^ 682))
+                    ebx += ecx;
+            }) },
                 { "x87", &Program::X87, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 1023) * (ecx & 1023);

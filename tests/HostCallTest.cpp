@@ -522,6 +522,31 @@ namespace bjit::tests
             }
         });
 
+        const TestCase BranchMarks("A taken branch cannot skip the mark of an earlier store", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB8, 0x00, 0x10, 0x00, 0x40,             // mov eax, 0x40001000
+                0xC7, 0x00, 1, 0, 0, 0,                  // mov dword [eax], 1
+                0x0F, 0x57, 0xC0,                       // xorps xmm0, xmm0
+                0x0F, 0x2F, 0xC0,                       // comiss xmm0, xmm0
+                0x74, 0x07,                             // je done
+                0xC7, 0x40, 0x04, 2, 0, 0, 0,           // mov dword [eax + 4], 2
+                0xC3,                                   // done: ret
+            };
+            guest::Machine machine = LoadCode(Code);
+            constexpr guest::Address Base = 0x40000000;
+            BJIT_CHECK(machine.ReserveMemoryAt(Base, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base, 0x10000));
+            BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
+            const auto stop = Run(machine);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0x1000) == 1);
+            BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0x1004) == 0);
+            std::vector<guest::AddressRange> written;
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
+            BJIT_CHECK(PagesOf(written) == std::vector<guest::Address>{ Base + 0x1000 });
+        });
+
         const TestCase StoresMarked("Guest stores mark the pages they write, and keep the flags", []
         {
             constexpr std::uint8_t Code[] = {

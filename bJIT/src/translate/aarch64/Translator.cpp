@@ -125,6 +125,65 @@ namespace bjit::translate
             a.bind(resume);
         }
 
+        /// Encodes FCMP's less, equal and unordered cases as CF, ZF and PF.
+        /// @param a Destination assembler.
+        /// @param status True for C0/C3/C2 instead of EFLAGS.
+        void CompareFlags(Assembler& a, bool status)
+        {
+            // FCMP sets N for less and V for unordered, never both. The
+            // signed LT condition therefore gives the guest carry directly.
+            a.cset(w9, CondCode::kLT);
+            if (status)
+            {
+                a.cset(w8, CondCode::kVS);
+                a.cset(w10, CondCode::kEQ);
+                a.orr(w10, w10, w8);
+                a.bfi(Status, w9, 8, 1);
+                a.bfi(Status, w8, 10, 1);
+                a.bfi(Status, w10, 14, 1);
+                a.bfc(Status, 9, 1);
+            }
+            else
+            {
+                // Only ordered, unequal comparisons have a nonzero low word.
+                a.cset(w8, CondCode::kVC);
+                a.csel(w10, wzr, w8, CondCode::kEQ);
+                a.orr(FlagResult.x(), x10, x8, lsl(32));
+                a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                a.orr(Flags, Flags, w9);
+            }
+        }
+
+        /// @param op Conditional jump following COMISS or UCOMISS.
+        /// @return Matching FCMP condition, including unordered operands.
+        std::optional<CondCode> FloatCondition(ZydisMnemonic op)
+        {
+            switch (op)
+            {
+            case ZYDIS_MNEMONIC_JB:
+                return CondCode::kLT;
+            case ZYDIS_MNEMONIC_JNB:
+                return CondCode::kGE;
+            case ZYDIS_MNEMONIC_JBE:
+                return CondCode::kLE;
+            case ZYDIS_MNEMONIC_JNBE:
+                return CondCode::kGT;
+            case ZYDIS_MNEMONIC_JP:
+                return CondCode::kVS;
+            case ZYDIS_MNEMONIC_JNP:
+                return CondCode::kVC;
+            default:
+                return std::nullopt;
+            }
+        }
+
+        /// How a guest instruction makes its flags available.
+        struct FlagPlan
+        {
+            unsigned Live;                  ///< Output flags needed in guest registers.
+            std::optional<CondCode> Branch; ///< A jump using the preceding FCMP directly.
+        };
+
         /// A direct A64 lowering. W0-W7 and Q0-Q7 stay resident across blocks.
         /// W8-W17 and V28-V31 are scratch. X18 is never allocated.
         class BlockBuilder final : public RuleEmitter
@@ -264,6 +323,14 @@ namespace bjit::translate
             /// @param directMiss Initial destination of each direct edge.
             void Finish(void* directMiss)
             {
+                // Only the taken path needs guest flags. Comparisons with the
+                // same target share the conversion and the patchable link.
+                for (const auto& exit : floatExits)
+                {
+                    a.bind(exit.Slot);
+                    CompareFlags(a, false);
+                    Direct(exit.Address, false);
+                }
                 if (!checks.empty())
                 {
                     const auto start = Position();
@@ -310,12 +377,13 @@ namespace bjit::translate
             /// @param plan Store marking plan.
             /// @param action T2 action.
             /// @param live Flags needed after the instruction.
-            void Begin(unsigned at, WritePlan plan, StackForwarding::Action action, std::uint32_t live)
+            void Begin(unsigned at, WritePlan plan, StackForwarding::Action action, FlagPlan live)
             {
                 index = at;
                 marks = plan;
                 rewrite = action;
-                flagsLive = live;
+                flagsLive = live.Live;
+                floatBranch = live.Branch;
                 const auto& ins = decoded[index];
                 if (ins.IsBarrier() || ins.Ruled || block.Debug)
                 {
@@ -414,6 +482,8 @@ namespace bjit::translate
             unsigned flagsLive = ArithmeticFlags;        ///< Live output flags.
             WritePlan marks;                             ///< Coalesced stores.
             StackForwarding::Action rewrite;             ///< T2 plan.
+            std::optional<CondCode> floatBranch;         ///< Branch on FCMP without packing flags first.
+            std::vector<Link> floatExits;                ///< Taken paths that need FCMP converted.
             std::vector<Link> links;                     ///< Direct exits.
             Label returnMiss;                            ///< Shared by invalidated and mismatched return addresses.
             std::vector<Check> checks;                   ///< Return address literals.
@@ -942,6 +1012,13 @@ namespace bjit::translate
                 const auto& ins = decoded[index];
                 const auto next = ins.GetNextAddress();
                 const auto taken = next + std::uint32_t(args[0].imm.value.s);
+                if (floatBranch)
+                {
+                    const auto exit = std::ranges::find(floatExits, taken, &Link::Address);
+                    const Label target = exit == floatExits.end() ? floatExits.emplace_back(a.new_label(), taken).Slot : exit->Slot;
+                    a.b(*floatBranch, target);
+                    return;
+                }
                 const Label fall = a.new_label();
                 if (op == ZYDIS_MNEMONIC_JECXZ || op == ZYDIS_MNEMONIC_JCXZ)
                 {
@@ -982,7 +1059,10 @@ namespace bjit::translate
                 }
                 JumpTo(taken);
                 a.bind(fall);
-                JumpTo(next);
+                if (index + 1 < decoded.size())
+                    ended = false;
+                else
+                    JumpTo(next);
             }
 
             /// Clears carry, auxiliary carry and overflow in one shifted-register instruction.
@@ -2012,19 +2092,28 @@ namespace bjit::translate
         /// @param block Unmodified guest instruction boundaries.
         /// @param debug Whether every boundary may read EFLAGS.
         /// @return Output flags needed before the next unconditional overwrite.
-        std::array<unsigned, Translator::MaxBlockInstructions> LiveFlags(std::span<const DecodedInstruction> block, bool debug)
+        std::array<FlagPlan, Translator::MaxBlockInstructions> LiveFlags(std::span<const DecodedInstruction> block, bool debug)
         {
-            std::array<unsigned, Translator::MaxBlockInstructions> after{};
+            std::array<FlagPlan, Translator::MaxBlockInstructions> after{};
             unsigned live = ArithmeticFlags;
             for (auto i = block.size(); i-- > 0;)
             {
                 const auto& ins = block[i];
                 const auto& instruction = ins.Instruction;
+                // A following overwrite makes EFLAGS dead only along the
+                // fallthrough. Preserve the FCMP result through the branch.
+                if (!live && i && !debug && !ins.Ruled && !ins.IsBarrier() && instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
+                {
+                    const auto& prev = block[i - 1];
+                    const auto op = prev.Instruction.mnemonic;
+                    if (!prev.Ruled && (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS))
+                        after[i].Branch = FloatCondition(instruction.mnemonic);
+                }
                 if (debug || ins.Ruled || EndsBlock(instruction))
                 {
                     live = ArithmeticFlags;
                 }
-                after[i] = live;
+                after[i].Live = live;
                 if (const auto* f = instruction.cpu_flags)
                 {
                     const auto category = instruction.meta.category;
@@ -2040,6 +2129,8 @@ namespace bjit::translate
                     }
                     live |= f->tested;
                 }
+                if (after[i].Branch)
+                    live = 0;
                 if (ins.IsBarrier() || ins.Ruled)
                 {
                     live = ArithmeticFlags;
@@ -2215,35 +2306,6 @@ namespace bjit::translate
                 return q(op.reg.value - ZYDIS_REGISTER_XMM0);
             }
             return v28;
-        }
-
-        /// Encodes FCMP's less, equal and unordered cases as CF, ZF and PF.
-        /// @param a Destination assembler.
-        /// @param status True for C0/C3/C2 instead of EFLAGS.
-        void CompareFlags(Assembler& a, bool status)
-        {
-            // FCMP sets N for less and V for unordered, never both. The
-            // signed LT condition therefore gives the guest carry directly.
-            a.cset(w9, CondCode::kLT);
-            if (status)
-            {
-                a.cset(w8, CondCode::kVS);
-                a.cset(w10, CondCode::kEQ);
-                a.orr(w10, w10, w8);
-                a.bfi(Status, w9, 8, 1);
-                a.bfi(Status, w8, 10, 1);
-                a.bfi(Status, w10, 14, 1);
-                a.bfc(Status, 9, 1);
-            }
-            else
-            {
-                // Only ordered, unequal comparisons have a nonzero low word.
-                a.cset(w8, CondCode::kVC);
-                a.csel(w10, wzr, w8, CondCode::kEQ);
-                a.orr(FlagResult.x(), x10, x8, lsl(32));
-                a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
-                a.orr(Flags, Flags, w9);
-            }
         }
 
         /// Materializes a floating constant without a host call.
@@ -2516,7 +2578,8 @@ namespace bjit::translate
         case ZYDIS_MNEMONIC_COMISS:
         case ZYDIS_MNEMONIC_UCOMISS:
             a.fcmp(out.s(), in.s());
-            CompareFlags(a, false);
+            if (flagsLive)
+                CompareFlags(a, false);
             return true;
         case ZYDIS_MNEMONIC_CVTSS2SI:
         case ZYDIS_MNEMONIC_CVTTSS2SI: {

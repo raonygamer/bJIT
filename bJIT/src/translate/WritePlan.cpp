@@ -152,8 +152,9 @@ namespace bjit::translate
         for (std::uint32_t index = 0; index < block.size(); index++)
         {
             const translate::DecodedInstruction& decoded = block[index];
-            // A rule's translation marks what it stores itself.
-            if (decoded.IsBarrier() || decoded.Ruled)
+            // A rule marks its own stores. A taken branch must not bypass
+            // the marks of stores before it, even with an inline fallthrough.
+            if (decoded.IsBarrier() || decoded.Ruled || decoded.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
             {
                 std::ranges::for_each(open, close);
                 open.clear();

@@ -620,6 +620,23 @@ namespace bjit::tests
             BJIT_CHECK(EAXOf(Run(machine)) == 40);
         });
 
+        const TestCase WriteFallthrough("Changing a conditional fallthrough invalidates its translation", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB8, 1, 0, 0, 0,   // mov eax, 1
+                0x0F, 0x57, 0xC0,  // xorps xmm0, xmm0
+                0x0F, 0x2F, 0xC0,  // comiss xmm0, xmm0
+                0x72, 0x03,        // jb done
+                0x83, 0xC0, 2,     // add eax, 2
+                0xC3,              // done: ret
+            };
+            guest::Machine machine = LoadCode(Code);
+            BJIT_CHECK(EAXOf(Run(machine)) == 3);
+            constexpr std::uint8_t Five[] = { 5 };
+            BJIT_CHECK(machine.WriteCode(SyntheticXBE::TextAddress + 15, Five));
+            BJIT_CHECK(EAXOf(Run(machine)) == 6);
+        });
+
         const TestCase WriteCode("Written code runs once retranslated", []
         {
             guest::Machine machine = LoadCode(AddTwo);

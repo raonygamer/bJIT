@@ -125,10 +125,13 @@ namespace bjit::translate
         ZydisFormatterInit(&formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     }
 
-    Translator::BlockEnd Translator::Decode(guest::Address entry, std::vector<translate::DecodedInstruction>& decoded) const
+    Translator::BlockEnd Translator::Decode(guest::Address entry, std::vector<translate::DecodedInstruction>& decoded, [[maybe_unused]] bool follow) const
     {
         decoded.clear();
         guest::Address address = entry;
+#if defined(__aarch64__)
+        std::uint64_t limit = std::uint64_t{ 1 } << 32;
+#endif
         for (std::uint32_t count = 0;; count++)
         {
             const std::size_t readable = image.GetReadableBytes(address);
@@ -146,6 +149,19 @@ namespace bjit::translate
                 return { address, true };
             }
             address += instruction.Instruction.length;
+#if defined(__aarch64__)
+            // Keep the common fallthrough in this block. Stop at the first join
+            // or back edge so loops still pass through interruptible links.
+            if (address >= limit)
+                return { address, false };
+            if (follow && count && instruction.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR &&
+                instruction.Operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && instruction.Operands[0].imm.is_relative && instruction.Operands[0].imm.value.s > 0 &&
+                (decoded[count - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_COMISS || decoded[count - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_UCOMISS))
+            {
+                limit = std::min(limit, std::uint64_t(address) + instruction.Operands[0].imm.value.s);
+                continue;
+            }
+#endif
             // A call's return lands back in the block, see BlockBuilder::Call.
             if (EndsBlock(instruction.Instruction) && instruction.Instruction.meta.category != ZYDIS_CATEGORY_CALL)
             {
@@ -210,6 +226,8 @@ namespace bjit::translate
             {
                 return live;
             }
+            if (decoded.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
+                return std::nullopt;
         }
         return std::nullopt;
     }
@@ -420,7 +438,7 @@ namespace bjit::translate
         }
         BeginWalks(options.Generation);
         std::vector<translate::DecodedInstruction>& decoded = Decoded;
-        const BlockEnd end = Decode(entry, decoded);
+        const BlockEnd end = Decode(entry, decoded, options.T2 && !options.Debug);
         // The rules take their instructions before anything is planned, so that the plans
         // leave those to them.
         const translate::RuleTable::Reading reading(ruleTable);
@@ -481,7 +499,7 @@ namespace bjit::translate
 
         // A private decode also works while the caller is inside a translation callback.
         std::vector<DecodedInstruction> source;
-        const auto end = Decode(block.Entry, source);
+        const auto end = Decode(block.Entry, source, block.T2 && !block.Debug);
         if (source.empty())
         {
             return;

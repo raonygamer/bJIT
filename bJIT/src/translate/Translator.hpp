@@ -86,7 +86,8 @@ namespace bjit::translate
     /// guest's state. The host's stack holds a return frame for each guest call, so that a
     /// guest return is a host return; see execute::StubTable.
     ///
-    /// A block ends at a control transfer: a direct one leaves through a jump that BlockLinker
+    /// A block may contain a call or, on AArch64, the fallthrough of a forward branch.
+    /// A direct exit leaves through a jump that BlockLinker
     /// links to the next block, an indirect one looks its target up in BlockLinker's table. A
     /// block also ends before a bound address, so that reaching it goes through the dispatcher.
     /// A block that counts its entries starts by adding one to its counter, before its first
@@ -254,8 +255,9 @@ namespace bjit::translate
         ///
         /// @param entry The guest address of its first instruction.
         /// @param decoded Receives the decoded instructions, cleared first.
+        /// @param follow Allow the host to keep a forward branch's fallthrough inline.
         /// @return Where decoding stopped.
-        BlockEnd Decode(guest::Address entry, std::vector<translate::DecodedInstruction>& decoded) const;
+        BlockEnd Decode(guest::Address entry, std::vector<translate::DecodedInstruction>& decoded, bool follow) const;
 
         /// Tells the dump, if any, of a translated block.
         ///

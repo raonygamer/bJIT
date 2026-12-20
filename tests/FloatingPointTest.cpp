@@ -449,6 +449,34 @@ namespace bjit::tests
             }, { 0, 0x80000000, 0xFFFFFC00, 0x7FFFFFFF, 0, 0x80000000, 0, 0x80000000 });
         });
 
+        const TestCase CompareBranches("Floating branches preserve flags on shared exits and live fallthroughs", []
+        {
+            Expect("comiss branches", { Bits(1.f), Bits(2.f), Bits(NaN) }, [](A& a)
+            {
+                const auto check = [&](int left, int right, int to)
+                {
+                    const auto end = a.new_label();
+                    a.movss(x86::xmm0, In(left));
+                    a.comiss(x86::xmm0, In(right));
+                    a.jb(end);
+                    a.ucomiss(x86::xmm0, In(0));
+                    a.jbe(end);
+                    a.comiss(x86::xmm0, In(2));
+                    a.jnp(end);
+                    a.comiss(x86::xmm0, In(0));
+                    a.jnb(end);
+                    // No overwrite on this fallthrough.
+                    a.mov(x86::eax, 0);
+                    a.bind(end);
+                    StoreFlags(a, to);
+                };
+                check(0, 1, 0);
+                check(2, 1, 1);
+                check(0, 0, 2);
+                check(1, 0, 3);
+            }, { 1, 0x45, 0x40, 0 });
+        });
+
         const TestCase CompareFlags("COMISS and UCOMISS set ZF, PF and CF as the i386 does, and clear OF and SF", []
         {
             Expect("comiss", { Bits(1.0f), Bits(2.0f), Bits(NaN) }, [](A& a)
