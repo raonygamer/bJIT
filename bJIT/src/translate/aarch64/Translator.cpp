@@ -184,6 +184,7 @@ namespace bjit::translate
         {
             std::optional<CondCode> Select; ///< Subtraction feeding a conditional operation.
             std::optional<CondCode> Loop;   ///< Condition on the block's own back edge.
+            bool ShiftOne;                  ///< MOV of one folded into the following register shift.
             bool SignedTest;                ///< Signed condition on a full-width TEST result.
             bool BitBranch;                 ///< A single tested bit feeds TBZ or TBNZ.
             bool SaveResult;                ///< Keep a comparison across intervening instructions.
@@ -430,6 +431,7 @@ namespace bjit::translate
                 flagsLive = live.Live;
                 directBranch = live.Branch;
                 nativeBranch = live.Native;
+                shiftOne = live.ShiftOne;
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
@@ -562,6 +564,7 @@ namespace bjit::translate
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<CondCode> loopCondition;       ///< Native back edge.
+            bool shiftOne = false;                       ///< Use W23 for a shifted one.
             bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
             unsigned testedBit = 0;                      ///< Bit in the containing register.
@@ -1769,10 +1772,32 @@ namespace bjit::translate
                 const bool rotate = op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_ROR || op == ZYDIS_MNEMONIC_RCL || op == ZYDIS_MNEMONIC_RCR;
                 const bool through = op == ZYDIS_MNEMONIC_RCL || op == ZYDIS_MNEMONIC_RCR;
                 const bool left = op == ZYDIS_MNEMONIC_SHL || op == ZYDIS_MNEMONIC_SHLD || op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_RCL;
-                if (!pair && !through && bits == 32 && args[0].type == ZYDIS_OPERAND_TYPE_REGISTER && args[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                if (!pair && !through && bits == 32 && args[0].type == ZYDIS_OPERAND_TYPE_REGISTER)
                 {
-                    ShiftWord(op, Register(args[0].reg.value), args[1].imm.value.u & 31);
-                    return;
+                    const auto reg = Register(args[0].reg.value);
+                    if (args[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                    {
+                        ShiftWord(op, reg, args[1].imm.value.u & 31);
+                        return;
+                    }
+                    // Both ISAs mask a register count to five bits. A zero
+                    // count already preserves the destination and all flags.
+                    if (!flagsLive)
+                    {
+                        if (rotate)
+                        {
+                            if (left)
+                                a.neg(w9, w1);
+                            a.ror(reg, reg, left ? w9 : w1);
+                        }
+                        else if (left)
+                            a.lsl(reg, shiftOne ? Written : reg, w1);
+                        else if (op == ZYDIS_MNEMONIC_SAR)
+                            a.asr(reg, reg, w1);
+                        else
+                            a.lsr(reg, reg, w1);
+                        return;
+                    }
                 }
                 const Gp value = Read(args[0], w8);
                 const Label done = a.new_label();
@@ -2337,6 +2362,8 @@ namespace bjit::translate
             case ZYDIS_MNEMONIC_MOV:
             case ZYDIS_MNEMONIC_MOVNTI:
             case ZYDIS_MNEMONIC_MOVZX:
+                if (shiftOne)
+                    return;
                 if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size == 32)
                 {
                     Write(dst, Read(src, Register(dst.reg.value)));
@@ -2670,6 +2697,16 @@ namespace bjit::translate
                         after[i].Select = CondCode::kCC;
                         after[i - 1].Select = CondCode::kCC;
                     }
+                }
+                if (!live && options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && instruction.mnemonic == ZYDIS_MNEMONIC_SHL &&
+                    ins.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && ins.Operands[0].size == 32 && ins.Operands[0].reg.value != ZYDIS_REGISTER_ECX &&
+                    ins.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER)
+                {
+                    const auto& prev = block[i - 1];
+                    if (!prev.IsBarrier() && !prev.Ruled && prev.Instruction.mnemonic == ZYDIS_MNEMONIC_MOV &&
+                        prev.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && prev.Operands[0].reg.value == ins.Operands[0].reg.value &&
+                        prev.Operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && prev.Operands[1].imm.value.u == 1)
+                        after[i - 1].ShiftOne = after[i].ShiftOne = true;
                 }
                 // A following overwrite makes EFLAGS dead only along the
                 // fallthrough. Consume the result directly at the branch.

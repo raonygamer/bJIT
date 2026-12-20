@@ -165,6 +165,11 @@ namespace bjit::benchmarks
                 if (value > 1 && value < 63)
                     ebx += value;
             }) },
+                { "variable shifts", &Program::BitMask, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto shift = ecx & 31;
+                ebx += (edi >> shift) | (1u << shift);
+            }) },
                 { "byte flags", &Program::ByteFlags, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 0xffff0000u) | 0x100;

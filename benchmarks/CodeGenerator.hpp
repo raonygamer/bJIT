@@ -31,6 +31,7 @@ namespace bjit::benchmarks
         guest::Address MemoryRandom = 0;     ///< A micro kernel: a dword load at a random place in 16 MB.
         guest::Address Branches = 0;         ///< A micro kernel: a branch on a random bit.
         guest::Address IntegerGuards = 0;    ///< Zero and sentinel checks with a common exit.
+        guest::Address BitMask = 0;          ///< A variable bit mask and bit reader.
         guest::Address ByteFlags = 0;        ///< Byte masks and signed tests with partial writes.
         guest::Address Positive = 0;         ///< Signed and carry-free TEST guards.
         guest::Address RangeGuards = 0;      ///< Signed and unsigned bounds checks.

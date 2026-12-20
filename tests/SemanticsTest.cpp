@@ -333,6 +333,23 @@ namespace bjit::tests
                 a.shr(x86::eax, x86::cl);
                 a.and_(x86::ecx, 0xFFFF);
             }, { { 3, 0, 0x031D, 0 }, 0x04, AllFlags, 0 });
+            Expect("variable count masks", { 0x80000000, 0x12345678, 0x123, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::edx, 1);
+                a.shl(x86::edx, x86::cl);
+                a.sar(x86::eax, x86::cl);
+                a.rol(x86::ebx, x86::cl);
+                a.ror(x86::ecx, x86::cl);
+                a.test(x86::edx, x86::edx);
+            }, { { 0xf0000000, 0x91a2b3c0, 0x60000024, 8 }, 0, AllFlags });
+            Expect("zero shift and destination count alias", { 0, 0, 32, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::edx, 1);
+                a.shl(x86::edx, x86::cl);
+                a.mov(x86::ecx, 1);
+                a.shl(x86::ecx, x86::cl);
+                a.test(x86::ecx, x86::ecx);
+            }, { { 0, 0, 2, 1 }, 0, AllFlags });
             Expect("sar ax, 3", { 0x8008, 0, 0, 0 }, 0, [](A& a)
             {
                 a.sar(x86::ax, 3);
