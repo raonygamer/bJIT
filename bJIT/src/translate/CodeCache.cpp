@@ -211,6 +211,10 @@ namespace bjit::translate
                 const std::uint64_t last = i + 1 < instructions.size() ? instructions[i + 1].second : first + MaxInstructionLength;
                 overlaps = first < end && last > begin;
             }
+#if defined(__aarch64__)
+            for (const auto& [first, last] : it->second->Inlined)
+                overlaps |= first < end && last > begin;
+#endif
             if (overlaps)
             {
                 GetIndex(*it->second).Erase(it->second->Entry);

@@ -701,6 +701,24 @@ namespace bjit::benchmarks
             a.jnz(loop);
             generator.Leave();
         }
+        const Label truncate = a.new_label();
+        a.bind(truncate);
+        a.lea(x86::esp, x86::ptr(x86::esp, -8));
+        a.fisttp(x86::qword_ptr(x86::esp));
+        a.pop(x86::eax);
+        a.pop(x86::edx);
+        a.ret();
+        named.push_back({ &program.TruncateTarget, truncate });
+        named.push_back({ &program.TruncateCall, generator.Kernel([&]
+        {
+            a.imul(x86::edx, x86::ecx, 0x45d9f3b);
+            a.push(x86::edx);
+            a.fild(x86::dword_ptr(x86::esp));
+            a.pop(x86::eax);
+            a.call(truncate);
+            a.add(x86::ebx, x86::eax);
+            a.xor_(x86::ebx, x86::edx);
+        }) });
         named.push_back({ &program.GlobalCounter, generator.Kernel([&]
         {
             const auto counter = x86::word_ptr(MicroData + HalfBytes - 32);

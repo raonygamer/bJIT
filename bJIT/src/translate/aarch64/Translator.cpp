@@ -593,7 +593,12 @@ namespace bjit::translate
                 if (ins.IsBarrier() || ins.Ruled || block.Debug)
                 {
                     scalarXmm.reset();
-                    Flush();
+                    // Only an inline rule can claim a CALL. It consumes the
+                    // caller's FP allocation without crossing a block edge.
+                    if (ins.Ruled && ins.Instruction.mnemonic == ZYDIS_MNEMONIC_CALL)
+                        FlushStack();
+                    else
+                        Flush();
                     framePointer = false;
                 }
                 else if (framePointer)
@@ -617,24 +622,28 @@ namespace bjit::translate
             /// @param rule Rule selected for this range.
             /// @param count Number of original instructions claimed.
             /// @param name Stable name for inspection.
+            /// @param inlineEnd Exclusive end of an inlined target, or zero.
             /// @return Whether the rule supplied code.
-            bool ApplyRule(const Rule& rule, unsigned count, const std::string* name)
+            bool ApplyRule(const Rule& rule, unsigned count, const std::string* name, guest::Address inlineEnd)
             {
                 const auto start = Position();
                 // RuleEmitter exposes packed EFLAGS in W21, including at an exit
                 // emitted by the rule. Linked blocks keep arithmetic flags in dedicated registers.
-                PackResult(a);
-                inRule = true;
+                if (!inlineEnd)
+                    PackResult(a);
+                inRule = !inlineEnd;
                 const bool applied = rule.Translate(*this, count);
                 inRule = false;
                 if (!applied)
                     return false;
-                if (!ended)
-                    LoadResult(a);
                 const auto& last = decoded[index + count - 1];
+                if (inlineEnd)
+                    block.Inlined.emplace_back(last.GetNextAddress() + std::uint32_t(last.Operands[0].imm.value.s), inlineEnd);
+                else if (!ended)
+                    LoadResult(a);
                 Span(start, CodePart::Rule);
                 block.Changes.emplace_back(TranslationStage::Rule, decoded[index].Address, last.Address, name);
-                if (!ended && EndsBlock(last.Instruction))
+                if (!ended && !inlineEnd && EndsBlock(last.Instruction))
                 {
                     Stop(guest::StopReason::UnsupportedInstruction, last.Address);
                 }
@@ -4499,7 +4508,7 @@ namespace bjit::translate
             if (ruling != rulings.end() && ruling->Index == i)
             {
                 const auto& rule = *ruling++;
-                if (builder.ApplyRule(*rule.Rule, rule.Count, rule.Name))
+                if (builder.ApplyRule(*rule.Rule, rule.Count, rule.Name, rule.InlineEnd))
                 {
                     i += rule.Count - 1;
                     continue;

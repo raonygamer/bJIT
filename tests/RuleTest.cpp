@@ -1,6 +1,7 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
+#include <bjit/Magnum.hpp>
 #include <bjit/guest/Machine.hpp>
 #include <bjit/translate/Rule.hpp>
 
@@ -28,6 +29,10 @@ namespace bjit::tests
             /// Emits the rule's code, as Translate does.
             using Body = std::function<bool(translate::RuleEmitter&)>;
 
+#if defined(__aarch64__)
+            guest::Address CallSite = 0; ///< Optional direct call to take when the entry matches.
+#endif
+
             /// Makes a rule.
             ///
             /// @param address The guest address of the first instruction it takes.
@@ -52,6 +57,10 @@ namespace bjit::tests
             /// @return How many instructions the rule takes: count at its address, else none.
             std::uint32_t Match(const translate::RuleContext& context) const override
             {
+#if defined(__aarch64__)
+                if (context.GetInstruction().Address == CallSite)
+                    return InlineCall;
+#endif
                 return context.GetInstruction().Address == address ? count : 0;
             }
 
@@ -234,6 +243,61 @@ namespace bjit::tests
             BJIT_CHECK(EAXOf(stop) == 1);
             BJIT_CHECK(stop && !(stop->Registers.EFLAGS & 4));
         });
+
+#if defined(__aarch64__)
+        const TestCase InlineConversion("A conversion consumes the caller's float until the helper is observed", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xD9, 0xE8,                     // fld1
+                0xD9, 0xE8,                     // fld1
+                0xD9, 0xE0,                     // fchs
+                0xF9,                           // stc
+                0xE8, 0x06, 0, 0, 0,            // call helper
+                0x83, 0xD0, 0,                  // adc eax, 0
+                0xDD, 0xD8,                     // fstp st0
+                0xC3,                           // ret
+                0x8D, 0x64, 0x24, 0xF8,         // helper: lea esp, [esp-8]
+                0xDD, 0x0C, 0x24,               // fisttp qword ptr [esp]
+                0x58,                           // pop eax
+                0x5A,                           // pop edx
+                0xC3,                           // ret
+            };
+            constexpr auto Target = Text + 18;
+            const auto mode = magnum::GetMode();
+            magnum::SetMode(magnum::Mode::AtTranslation);
+            auto machine = LoadCode(Code);
+            auto rule = std::make_shared<TestRule>(Target, 5, [](translate::RuleEmitter& emitter)
+            {
+                auto& a = emitter.GetAssembler();
+                const auto value = emitter.TruncateFloat();
+                a.mov(asmjit::a64::w0, value.w());
+                a.lsr(asmjit::a64::x2, value, 32);
+                if (emitter.GetInstruction().Address == Target)
+                    emitter.ReturnFromFunction(0);
+                return true;
+            });
+            rule->CallSite = Text + 7;
+            machine.AddTranslationRule(rule);
+            const auto stop = Run(machine);
+            BJIT_CHECK(stop && stop->Registers.EAX == 0 && stop->Registers.EDX == 0xFFFFFFFFu);
+            const auto caller = machine.InspectTranslation(Text);
+            BJIT_CHECK(caller && std::ranges::any_of(caller->Changes, [](const auto& change)
+            {
+                return change.Stage == guest::TranslationStage::Rule && change.First == Text + 7;
+            }));
+            machine.Retranslate(Target + 1, 1);
+            BJIT_CHECK(!machine.GetTranslationAt(Text));
+            BJIT_CHECK(EAXOf(Run(machine)) == 0);
+            bool observed = false;
+            machine.GetHookManager().HookInstruction(Target + 4, [&](hook::InstructionContext&)
+            {
+                observed = true;
+            });
+            BJIT_CHECK(!machine.GetTranslationAt(Text));
+            BJIT_CHECK(EAXOf(Run(machine)) == 0 && observed);
+            magnum::SetMode(mode);
+        });
+#endif
 
         const TestCase Ending("A rule ends the block its last instruction ends", []
         {

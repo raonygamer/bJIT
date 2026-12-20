@@ -405,7 +405,39 @@ namespace bjit::translate
         return text;
     }
 
-    std::vector<Translator::Ruling> Translator::ApplyRules(std::span<translate::DecodedInstruction> block, const std::vector<translate::RuleTable::Entry>& rules) const
+#if defined(__aarch64__)
+    guest::Address Translator::MatchCallee(const DecodedInstruction& call, const RuleTable::Entry& rule, const RuleTable::Rules& rules) const
+    {
+        const auto& operand = call.Operands[0];
+        if (call.IsBarrier() || call.Instruction.mnemonic != ZYDIS_MNEMONIC_CALL || call.Instruction.operand_width != 32 ||
+            call.Instruction.meta.branch_type != ZYDIS_BRANCH_TYPE_NEAR || operand.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !operand.imm.is_relative)
+            return 0;
+        const auto target = call.GetNextAddress() + std::uint32_t(operand.imm.value.s);
+        if (bindings.Contains(target))
+            return 0;
+
+        // Decode independently of the caller. An interior binding terminates
+        // decoding and GetRuledCount rejects hooks and watches after entry.
+        thread_local std::vector<DecodedInstruction> callee;
+        Decode(target, callee, true);
+        if (callee.empty() || callee.front().IsBarrier())
+            return 0;
+        const BlockRuleContext context(callee, 0, based, *this);
+        for (const auto& candidate : rules)
+        {
+            if (!candidate.Enabled)
+                continue;
+            const auto count = GetRuledCount(callee, 0, candidate.Rule->Match(context));
+            if (count)
+                return &candidate == &rule ? callee[count - 1].GetNextAddress() : 0;
+            if (&candidate == &rule)
+                break;
+        }
+        return 0;
+    }
+#endif
+
+    std::vector<Translator::Ruling> Translator::ApplyRules(std::span<translate::DecodedInstruction> block, const RuleTable::Rules& rules, [[maybe_unused]] bool inlineCalls) const
     {
         std::vector<Ruling> rulings;
         for (std::uint32_t index = 0; index < block.size(); index++)
@@ -417,12 +449,18 @@ namespace bjit::translate
                 {
                     continue;
                 }
-                const std::uint32_t count = GetRuledCount(block, index, entry.Rule->Match(context));
+                const auto request = entry.Rule->Match(context);
+                guest::Address inlineEnd = 0;
+#if defined(__aarch64__)
+                if (inlineCalls && request == Rule::InlineCall)
+                    inlineEnd = MatchCallee(block[index], entry, rules);
+#endif
+                const std::uint32_t count = inlineEnd ? 1 : GetRuledCount(block, index, request);
                 if (count == 0)
                 {
                     continue;
                 }
-                rulings.push_back({ index, count, entry.Rule.get(), entry.Name });
+                rulings.push_back({ index, count, entry.Rule.get(), entry.Name, inlineEnd });
                 for (std::uint32_t i = index; i < index + count; i++)
                 {
                     block[i].Ruled = true;
@@ -468,7 +506,7 @@ namespace bjit::translate
         std::vector<Ruling> rulings;
         if (!options.Debug && !reading.GetRules().empty())
         {
-            rulings = ApplyRules(decoded, reading.GetRules());
+            rulings = ApplyRules(decoded, reading.GetRules(), options.T2);
         }
         // Magnum T1: the block's i386 rewritten into better i386. The rules' instructions are
         // frozen, but those before them may change in number, so the rulings are found

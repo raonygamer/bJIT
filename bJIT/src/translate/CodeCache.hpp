@@ -109,6 +109,10 @@ namespace bjit::translate
         /// The guest addresses it goes on to directly: its exits' and its direct calls'
         /// targets, for execute::TranslationWorkers to translate ahead.
         std::vector<guest::Address> Successors;
+#if defined(__aarch64__)
+        /// Half-open guest code ranges consumed by inlined calls.
+        std::vector<std::pair<guest::Address, guest::Address>> Inlined;
+#endif
         /// Whether execute::TranslationWorkers queued its successors already, read and set
         /// through std::atomic_ref: they are queued the first time a guest thread reaches it.
         mutable bool SuccessorsQueued = false;

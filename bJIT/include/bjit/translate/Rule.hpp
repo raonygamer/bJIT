@@ -218,6 +218,15 @@ namespace bjit::translate
         /// @return A name for logs and code maps.
         virtual std::string_view GetName() const noexcept = 0;
 
+#if defined(__aarch64__)
+        /// Match may return this instead of a count at a direct near CALL. T2
+        /// must also match this same rule at the unobserved target. Translate
+        /// then receives the CALL alone, with the caller's registers and ESP.
+        /// Emit the complete effect of calling and returning, falling through
+        /// with flags intact. W21 is unavailable here. Decline to keep the call.
+        static constexpr std::uint32_t InlineCall = 0x80000000u;
+#endif
+
         /// Decides whether the rule translates the instruction it is asked about, and how
         /// many after it.
         ///

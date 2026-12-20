@@ -218,11 +218,20 @@ namespace bjit::translate
         /// A rule's instructions in a block: Count from Index.
         struct Ruling
         {
-            std::uint32_t Index;         ///< The index of its first instruction in the block.
-            std::uint32_t Count;         ///< How many instructions it translates.
-            const translate::Rule* Rule; ///< The rule.
-            const std::string* Name;     ///< Interned name retained when a rule succeeds.
+            std::uint32_t Index;          ///< The index of its first instruction in the block.
+            std::uint32_t Count;          ///< How many instructions it translates.
+            const translate::Rule* Rule;  ///< The rule.
+            const std::string* Name;      ///< Interned name retained when a rule succeeds.
+            guest::Address InlineEnd = 0; ///< Exclusive end of the callee match, zero for regular rules.
         };
+
+#if defined(__aarch64__)
+        /// @param call Candidate direct call.
+        /// @param rule Rule requesting substitution at this call.
+        /// @param rules Registrations in priority order.
+        /// @return End of the same rule's unobserved match at the target, or zero.
+        guest::Address MatchCallee(const DecodedInstruction& call, const RuleTable::Entry& rule, const RuleTable::Rules& rules) const;
+#endif
 
         /// Lowers one prepared block without publishing it.
         ///
@@ -240,8 +249,9 @@ namespace bjit::translate
         ///
         /// @param block The decoded block, whose instructions taken get Ruled set.
         /// @param rules The rules, asked in order; the first to match an instruction takes it.
+        /// @param inlineCalls Allow direct calls to be taken by their target's rule.
         /// @return The instructions each rule takes, in order.
-        std::vector<Ruling> ApplyRules(std::span<translate::DecodedInstruction> block, const std::vector<translate::RuleTable::Entry>& rules) const;
+        std::vector<Ruling> ApplyRules(std::span<translate::DecodedInstruction> block, const RuleTable::Rules& rules, bool inlineCalls) const;
 
         /// Assembles a bound address's block: on to the call stub, which runs what is bound there and
         /// returns as the guest function would; see execute::StubTable.

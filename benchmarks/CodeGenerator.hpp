@@ -41,6 +41,8 @@ namespace bjit::benchmarks
         guest::Address GuardStore = 0;       ///< Update a floating upper bound with a guarded store.
         guest::Address UnsignedFloat = 0;    ///< Convert unsigned words with a conditional floating addition.
         guest::Address FieldChain = 0;       ///< Follow a ring of four linked records through short field offsets.
+        guest::Address TruncateCall = 0;     ///< Call a floating point conversion helper.
+        guest::Address TruncateTarget = 0;   ///< Conversion helper replaced by an ARM64 rule.
         guest::Address GlobalCounter = 0;    ///< Increment and reload a 16-bit global.
         guest::Address FieldOffsets = 0;     ///< A chain of LEAs with large signed displacements.
         guest::Address TableOffsets = 0;     ///< Indexed loads from a constant table.

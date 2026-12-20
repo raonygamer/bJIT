@@ -5,6 +5,7 @@
 #include <bjit/guest/Execution.hpp>
 #include <bjit/guest/Machine.hpp>
 #include <bjit/hook/Manager.hpp>
+#include <bjit/translate/Rule.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <print>
 #include <string>
@@ -269,6 +271,12 @@ namespace bjit::benchmarks
                 const auto tail = count % 4;
                 return count / 4 * 10 + tail * (tail + 1) / 2;
             } },
+                { "x87 truncation call", &Program::TruncateCall, n(30e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx * 0x45d9f3bu;
+                ebx += value;
+                ebx ^= 0u - (value >> 31);
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;
@@ -673,6 +681,50 @@ namespace bjit::benchmarks
             };
         }
 
+#if defined(__aarch64__)
+        /// The same conversion as the generated helper, at its entry or its call.
+        class TruncateRule final : public translate::Rule
+        {
+        public:
+            /// @param target The generated helper.
+            explicit TruncateRule(guest::Address target) :
+                entry(target)
+            {
+            }
+
+            std::string_view GetName() const noexcept override
+            {
+                return "truncate";
+            }
+
+            std::uint32_t Match(const translate::RuleContext& context) const override
+            {
+                const auto& ins = context.GetInstruction();
+                if (ins.Address == entry)
+                    return 5;
+                const auto& dst = ins.Operands[0];
+                return ins.Instruction.mnemonic == ZYDIS_MNEMONIC_CALL && dst.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                               ins.GetNextAddress() + std::uint32_t(dst.imm.value.s) == entry
+                           ? InlineCall
+                           : 0;
+            }
+
+            bool Translate(translate::RuleEmitter& emitter, std::uint32_t count) const override
+            {
+                auto& a = emitter.GetAssembler();
+                const auto value = emitter.TruncateFloat();
+                a.mov(asmjit::a64::w0, value.w());
+                a.lsr(asmjit::a64::x2, value, 32);
+                if (count != 1)
+                    emitter.ReturnFromFunction(0);
+                return true;
+            }
+
+        private:
+            guest::Address entry; ///< Guest destination.
+        };
+#endif
+
         /// A timed run of an entry.
         struct Timed
         {
@@ -778,6 +830,11 @@ namespace bjit::benchmarks
                     continue;
                 }
                 const guest::Address entry = program.*(micro.Entry);
+#if defined(__aarch64__)
+                translate::RuleID rule{};
+                if (entry == program.TruncateCall)
+                    rule = machine.AddTranslationRule(std::make_shared<TruncateRule>(program.TruncateTarget));
+#endif
                 const Timed cold = Time(machine, entry, 1000);
                 double best = 1e300;
                 Timed warm{};
@@ -786,6 +843,10 @@ namespace bjit::benchmarks
                     warm = Time(machine, entry, micro.Iterations);
                     best = std::min(best, warm.Seconds);
                 }
+#if defined(__aarch64__)
+                if (rule != translate::RuleID{} && !machine.RemoveTranslationRule(rule))
+                    return 1;
+#endif
                 const bool correct = warm.Returned && cold.Returned && (!micro.Reference || (micro.Reference(micro.Iterations) == warm.Result && micro.Reference(1000) == cold.Result));
                 failures += correct ? 0 : 1;
                 std::println("{:<24} {:>12} {:>12.3f} {:>10.3f} {:>10.1f}  {}", micro.Name, micro.Iterations, cold.Seconds * 1e3, best * 1e9 / micro.Iterations, micro.Iterations / best / 1e6, correct ? "ok" : "WRONG");
