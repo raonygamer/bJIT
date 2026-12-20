@@ -330,6 +330,12 @@ namespace bjit::benchmarks
                 for (unsigned i = 0; i < 4; ++i)
                     ebx += ((word >> (i * 8 + 7)) & 1) * (0x1111u << i);
             }) },
+                { "sse flags", &Program::FloatFlags, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                // Zero, quiet NaN, negative infinity and a positive finite value.
+                constexpr unsigned flags[] = { 256, 258, 1, 0 };
+                ebx += (ecx & 3) * 0x7fc00000u + flags[ecx & 3];
+            }) },
                 { "x87 status", &Program::FloatStatus, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto value = ecx & 3;

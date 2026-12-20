@@ -70,6 +70,7 @@ namespace bjit::benchmarks
         guest::Address SSE = 0;              ///< A micro kernel: scalar single-precision multiply and add.
         guest::Address SignMask = 0;         ///< Extract four packed float sign bits.
         guest::Address ByteSignMask = 0;     ///< Extract sixteen byte sign bits.
+        guest::Address FloatFlags = 0;       ///< Read carry, parity and equality from an SSE comparison.
         guest::Address FloatStatus = 0;      ///< Compare and read the x87 status bits.
         guest::Address PackedSelect = 0;     ///< Select signed words with an MMX comparison mask.
         guest::Address MoveDword = 0;        ///< Load and store a dword through MMX.

@@ -151,11 +151,11 @@ namespace bjit::translate
             {
                 // Only ordered, unequal comparisons have a nonzero low word.
                 // Equality still needs odd parity. Unordered leaves both halves zero.
+                // The equality correction in bit 32 also clears AF in bit 4.
+                a.mov(Auxiliary.x(), std::uint64_t(1) << 32);
                 a.cset(w8, CondCode::kVC);
-                a.lsl(x10, x8, 32);
-                a.csel(FlagResult.x(), x10, x8, CondCode::kEQ);
+                a.csel(FlagResult.x(), Auxiliary.x(), x8, CondCode::kEQ);
                 a.lsl(CV, w9, CarryBit);
-                a.mov(Auxiliary, wzr);
             }
         }
 
