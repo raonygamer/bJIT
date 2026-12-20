@@ -46,6 +46,7 @@ namespace bjit::benchmarks
         guest::Address RangeGuards = 0;      ///< Signed and unsigned bounds checks.
         guest::Address Scheduled = 0;        ///< Guards with register moves before the branch.
         guest::Address MemoryLimit = 0;      ///< Count against a word limit in memory.
+        guest::Address CountSearch = 0;      ///< Count to a matching index or the end of a range.
         guest::Address CountUp = 0;          ///< A signed compare and branch over 32 additions.
         guest::Address ScheduledLoop = 0;    ///< Counter with a store before the branch.
         guest::Address ShortCopy = 0;        ///< Copy a short zero-terminated string.

@@ -1153,6 +1153,20 @@ namespace bjit::tests
 
         const TestCase ComparisonLoops("Linked signed and unsigned loops preserve comparison flags on exit", []
         {
+            const auto search = [](A& a)
+            {
+                const auto loop = a.new_label();
+                const auto end = a.new_label();
+                a.bind(loop);
+                a.cmp(x86::ecx, x86::eax);
+                a.je(end);
+                a.inc(x86::eax);
+                a.cmp(x86::eax, 31);
+                a.jbe(loop);
+                a.bind(end);
+            };
+            Expect("match inside loop", { 0, 0, 17, 0 }, 0, search, { { 17, 0, 17, 0 }, 0x44, AllFlags });
+            Expect("search exhausted", { 0, 0, 37, 0 }, 0, search, { { 32, 0, 37, 0 }, 0, AllFlags });
             Expect("signed loop", { 0xffffffc0, 0, 0, 0 }, 0, [](x86::Assembler& a)
             {
                 const auto loop = a.new_label();

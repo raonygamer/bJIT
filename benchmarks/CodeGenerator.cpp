@@ -747,6 +747,24 @@ namespace bjit::benchmarks
             a.mov(x86::ebx, x86::esi);
             a.bind(skip);
         }) });
+        named.push_back({ &program.CountSearch, generator.Kernel([&]
+        {
+            const auto loop = a.new_label();
+            const auto found = a.new_label();
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 63);
+            a.push(x86::edx);
+            a.xor_(x86::esi, x86::esi);
+            a.bind(loop);
+            a.cmp(x86::dword_ptr(x86::esp), x86::esi);
+            a.je(found);
+            a.inc(x86::esi);
+            a.cmp(x86::esi, 32);
+            a.jl(loop);
+            a.bind(found);
+            a.pop(x86::edx);
+            a.add(x86::ebx, x86::esi);
+        }) });
         const auto countUp = [&](guest::Address& address, bool memory)
         {
             named.push_back({ &address, generator.Kernel([&]

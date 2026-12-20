@@ -319,22 +319,71 @@ namespace bjit::translate
                 ended = true;
             }
 
-            /// @param address Guest destination to load into X16.
-            void LoadLink(guest::Address address)
+            /// @param address Guest destination whose link slot is needed in X15.
+            void LinkAddress(guest::Address address)
             {
                 const Label slot = a.new_label();
                 links.push_back({ slot, address });
                 block.Successors.push_back(address);
                 // Preserve the slot for the shared direct miss stub.
                 a.adr(x15, slot);
-                a.ldar(x16, ptr(x15));
+            }
+
+            /// Keep both invariant addresses across simple integer loops.
+            /// Calls, observers, rules and string operations can reuse X15.
+            /// Absolute and indexed globals can also claim X17.
+            void PrepareLoop()
+            {
+                for (const auto& ins : decoded.first(decoded.size() - 1))
+                {
+                    if (ins.IsBarrier() || ins.Ruled)
+                        return;
+                    // Only the taken path uses the link registers. It
+                    // cannot rejoin this iteration after leaving the block.
+                    if (ins.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
+                        continue;
+                    switch (ins.Instruction.mnemonic)
+                    {
+                    case ZYDIS_MNEMONIC_MOV:
+                    case ZYDIS_MNEMONIC_MOVSX:
+                    case ZYDIS_MNEMONIC_MOVZX:
+                    case ZYDIS_MNEMONIC_LEA:
+                    case ZYDIS_MNEMONIC_AND:
+                    case ZYDIS_MNEMONIC_OR:
+                    case ZYDIS_MNEMONIC_XOR:
+                    case ZYDIS_MNEMONIC_IMUL:
+                    case ZYDIS_MNEMONIC_SHL:
+                    case ZYDIS_MNEMONIC_SHR:
+                    case ZYDIS_MNEMONIC_SAR:
+                    case ZYDIS_MNEMONIC_ADD:
+                    case ZYDIS_MNEMONIC_SUB:
+                    case ZYDIS_MNEMONIC_INC:
+                    case ZYDIS_MNEMONIC_DEC:
+                    case ZYDIS_MNEMONIC_TEST:
+                    case ZYDIS_MNEMONIC_CMP:
+                        break;
+                    default:
+                        return;
+                    }
+                    for (unsigned n = 0; n < ins.Instruction.operand_count_visible; ++n)
+                    {
+                        const auto& operand = ins.Operands[n];
+                        if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.base == ZYDIS_REGISTER_NONE)
+                            return;
+                    }
+                }
+                LinkAddress(decoded.front().Address);
+                a.adr(Target.x(), startLabel);
+                loopBody = a.new_label();
+                a.bind(loopBody);
             }
 
             /// @param address Guest destination of the linked edge.
             /// @param call Whether to leave a return address in X30.
             void Direct(guest::Address address, bool call)
             {
-                LoadLink(address);
+                LinkAddress(address);
+                a.ldar(x16, ptr(x15));
                 if (call)
                     a.blr(x16);
                 else
@@ -619,6 +668,7 @@ namespace bjit::translate
             std::optional<CondCode> nativeBranch;        ///< Native condition with complete guest flags.
             std::optional<CondCode> directBranch;        ///< Branch before packing flags.
             Label startLabel;                            ///< Direct entry for a linked loop.
+            Label loopBody;                              ///< Re-entry after loading invariant addresses.
             bool returnReady = false;                    ///< The final POP also loaded the return address.
             bool pendingMask = false;                    ///< A following AND consumes the subtraction condition.
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
@@ -1369,10 +1419,14 @@ namespace bjit::translate
                     const auto& operands = previous.Operands;
                     // Re-enter only while this very translation remains linked.
                     // A false loop condition forces NE even if the link matches.
-                    LoadLink(taken);
-                    a.adr(x14, startLabel);
-                    a.ccmp(x16, x14, 0, loopBranch->Condition);
-                    a.b_eq(startLabel);
+                    const bool prepared = loopBody.is_valid();
+                    if (!prepared)
+                        LinkAddress(taken);
+                    a.ldar(x16, ptr(x15));
+                    if (!prepared)
+                        a.adr(x14, startLabel);
+                    a.ccmp(x16, prepared ? Target.x() : x14, 0, loopBranch->Condition);
+                    a.b_eq(prepared ? loopBody : startLabel);
 
                     // Recompute the flags on exit or invalidation, preserving
                     // X15 and X16 for a miss. Only DEC changed its operand.
@@ -3892,6 +3946,8 @@ namespace bjit::translate
             const auto& ins = decoded[i];
             errors.Current = ins.Address;
             builder.Begin(i, marks[i], actions, live[i]);
+            if (i == 0 && live[decoded.size() - 1].Loop)
+                builder.PrepareLoop();
             if (ins.Hooked || options.Debug)
             {
                 const auto start = builder.Position();
