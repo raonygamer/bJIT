@@ -1217,6 +1217,29 @@ namespace bjit::tests
             }, { Bits(-4.0f) });
         });
 
+        const TestCase X87StackIntegers("x87 integer loads convert the signed value of the exact stack slot", []
+        {
+            Expect("push and spill before fild", { 0x80000001, 0x7FFFFFFF }, [](A& a)
+            {
+                a.mov(x86::eax, In(0));
+                a.mov(x86::edx, In(1));
+                a.push(x86::eax);
+                a.fild(x86::dword_ptr(x86::esp));
+                a.fstp(Out(0, 8));
+                a.push(x86::eax);
+                a.mov(x86::dword_ptr(x86::esp, 4), x86::edx);
+                a.fild(x86::dword_ptr(x86::esp, 4));
+                a.fstp(Out(2, 8));
+                a.mov(x86::dword_ptr(x86::esp), x86::eax);
+                a.fild(x86::dword_ptr(x86::esp, 4));
+                a.fstp(Out(4, 8));
+                a.pop(x86::eax);
+                a.pop(x86::edx);
+                a.mov(Out(6), x86::eax);
+                a.mov(Out(7), x86::edx);
+            }, Join({ Bits(-2147483647.0), Bits(2147483647.0), Bits(2147483647.0), { 0x80000001, 0x7FFFFFFF } }));
+        });
+
         const TestCase X87Integers("x87 integer stores round as the control word says and give the integer indefinite where they do not fit", []
         {
             Expect("x87 integers", Join({ Bits(2.5), Bits(-2.5), Bits(1e10), Bits(DoubleNaN), { 0x067F, 0x0A7F, 0x0E7F, 0x027F } }), [](A& a)

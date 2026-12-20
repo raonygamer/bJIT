@@ -5446,6 +5446,26 @@ namespace bjit::translate
         {
             return fp[operand.reg.value - ZYDIS_REGISTER_ST0];
         }
+        // i386 has no integer-register source for FILD. Keep the stack
+        // write but convert its source directly when the slot is unchanged.
+        if (integer && operand.size == 32 && index && block.T2 && !block.Debug &&
+            !decoded[index].IsBarrier() && !decoded[index].Ruled && decoded[index].Instruction.address_width == 32 &&
+            operand.mem.base == ZYDIS_REGISTER_ESP && operand.mem.index == ZYDIS_REGISTER_NONE && operand.mem.segment == ZYDIS_REGISTER_SS)
+        {
+            const auto& prev = decoded[index - 1];
+            const auto& dst = prev.Operands[0];
+            const bool push = prev.Instruction.mnemonic == ZYDIS_MNEMONIC_PUSH && !operand.mem.disp.value;
+            const bool store = prev.Instruction.mnemonic == ZYDIS_MNEMONIC_MOV && dst.type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                               dst.mem.base == ZYDIS_REGISTER_ESP && dst.mem.index == ZYDIS_REGISTER_NONE && dst.mem.segment == ZYDIS_REGISTER_SS &&
+                               dst.mem.disp.value == operand.mem.disp.value;
+            const auto& src = prev.Operands[push ? 0 : 1];
+            if ((push || store) && !prev.IsBarrier() && !prev.Ruled && prev.Instruction.address_width == 32 &&
+                src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value >= ZYDIS_REGISTER_EAX && src.reg.value <= ZYDIS_REGISTER_EDI && src.reg.value != ZYDIS_REGISTER_ESP)
+            {
+                a.scvtf(out, Register(src.reg.value));
+                return out;
+            }
+        }
         if (!integer && operand.size == 32)
         {
             if (const auto lane = ForwardScalar(operand))

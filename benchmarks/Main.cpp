@@ -135,6 +135,18 @@ namespace bjit::benchmarks
                 ebx += ecx;
         });
 
+        /// @param chain Feed the previous sum back into the next integer.
+        /// @return Reference for signed stack conversions to single precision.
+        auto IntegerSpill(bool chain)
+        {
+            return Folding([chain](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto input = chain ? ecx ^ ebx : ecx;
+                const auto value = static_cast<std::int32_t>(input & 65535) - 32768;
+                ebx += std::bit_cast<std::uint32_t>(static_cast<float>(value));
+            });
+        }
+
         /// @param iterations Number of times the count-up loop runs.
         /// @return The sum of the integers from zero through 31 per iteration.
         std::uint32_t CountSum(std::uint32_t iterations)
@@ -532,6 +544,8 @@ namespace bjit::benchmarks
                 const auto value = static_cast<float>(ecx & 1023) * std::bit_cast<float>(0x3b808081u);
                 ebx += std::bit_cast<std::uint32_t>(value * value);
             }) },
+                { "x87 integer spill", &Program::IntegerSpill, n(50e6), IntegerSpill(false) },
+                { "x87 integer chain", &Program::IntegerChain, n(50e6), IntegerSpill(true) },
                 { "x87", &Program::X87, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 1023) * (ecx & 1023);

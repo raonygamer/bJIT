@@ -1681,6 +1681,25 @@ namespace bjit::benchmarks
             a.add(x86::esp, 12);
             generator.Leave();
         }
+        const auto integerSpill = [&](guest::Address& address, bool chain)
+        {
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                a.mov(x86::edx, x86::ecx);
+                if (chain)
+                    a.xor_(x86::edx, x86::ebx);
+                a.and_(x86::edx, 65535);
+                a.sub(x86::edx, 32768);
+                a.sub(x86::esp, 8);
+                a.mov(x86::dword_ptr(x86::esp, 4), x86::edx);
+                a.fild(x86::dword_ptr(x86::esp, 4));
+                a.fstp(x86::dword_ptr(x86::esp));
+                a.add(x86::ebx, x86::dword_ptr(x86::esp));
+                a.add(x86::esp, 8);
+            }) });
+        };
+        integerSpill(program.IntegerSpill, false);
+        integerSpill(program.IntegerChain, true);
         named.push_back({ &program.X87, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);
