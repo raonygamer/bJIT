@@ -1887,6 +1887,39 @@ namespace bjit::translate
                 return true;
             }
 
+            /// @param reg Destination of a full-width AND.
+            /// @param mask Immediate operand of the AND.
+            /// @return Whether the mask completes an extract or starts a field placement.
+            bool MaskField(Gp reg, std::uint32_t mask)
+            {
+                if (shiftedAt && shiftedAt == index)
+                {
+                    const auto count = decoded[index - 1].Operands[1].imm.value.u & 31;
+                    a.ubfx(reg, shiftedInput, count, std::countr_one(mask));
+                    LogicResult(reg, 32);
+                    return true;
+                }
+                if (!mask || !std::has_single_bit(mask + 1) || !block.T2 || block.Debug || index + 1 == decoded.size() ||
+                    decoded[index].IsBarrier() || decoded[index].Ruled)
+                    return false;
+                const auto& next = decoded[index + 1];
+                const auto& amount = next.Operands[1];
+                if (next.Instruction.mnemonic != ZYDIS_MNEMONIC_SHL || next.IsBarrier() || next.Ruled ||
+                    next.Operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER || next.Operands[0].reg.value != decoded[index].Operands[0].reg.value ||
+                    amount.type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                    return false;
+                const unsigned count = amount.imm.value.u & 31;
+                if (!count || count + std::countr_one(mask) >= 32)
+                    return false;
+                // Keep SHL available for the sign-extension fold, which
+                // also avoids recomputing the carry from a shifted value.
+                if (index + 2 < decoded.size() && decoded[index + 2].Instruction.mnemonic == ZYDIS_MNEMONIC_SAR)
+                    return false;
+                shiftedAt = index + 1;
+                shiftedInput = copySource ? w(*copySource) : reg;
+                return true;
+            }
+
             /// @param op Arithmetic, exchange or bit operation.
             /// @param args Operand pair. The memory address is formed before any writeback.
             void Binary(ZydisMnemonic op, const ZydisDecodedOperand* args)
@@ -1982,6 +2015,8 @@ namespace bjit::translate
                 }
                 const bool immediateLogic = logic && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
                 std::uint32_t logicalMask = immediateLogic ? std::uint32_t(src.imm.value.u) & (0xffffffffu >> (32 - bits)) : 0;
+                if (op == ZYDIS_MNEMONIC_AND && !mem && bits == 32 && immediateLogic && MaskField(Register(dst.reg.value), logicalMask))
+                    return;
                 if (bitBranch)
                 {
                     comparison = mem ? Read(dst, w8) : Register(dst.reg.value);
@@ -2275,6 +2310,15 @@ namespace bjit::translate
                 const auto input = copySource ? w(*copySource) : value;
                 if (shiftedAt && shiftedAt == index)
                 {
+                    if (left)
+                    {
+                        // The field stays below the sign bit. No bit shifts
+                        // into carry or overflow and AND already cleared AF.
+                        const auto mask = std::uint32_t(decoded[index - 1].Operands[1].imm.value.u);
+                        a.ubfiz(value, shiftedInput, count, std::countr_one(mask));
+                        LogicResult(value, 32);
+                        return;
+                    }
                     // SHL followed by SAR of the same count extends the low
                     // field. SAR shifts out a zero introduced by SHL.
                     a.sbfx(value, shiftedInput, 0, 32 - count);
@@ -2296,6 +2340,17 @@ namespace bjit::translate
                         shiftedAt = index + 1;
                         shiftedInput = input;
                         return;
+                    }
+                    if (same && !left && operation == ZYDIS_MNEMONIC_AND && rhs.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                    {
+                        const auto mask = std::uint32_t(rhs.imm.value.u);
+                        // SAR and SHR agree on bits below the sign fill.
+                        if (mask && std::has_single_bit(mask + 1) && count + std::countr_one(mask) <= 32)
+                        {
+                            shiftedAt = index + 1;
+                            shiftedInput = input;
+                            return;
+                        }
                     }
                     // Exchange the operands of a commutative operation so its
                     // shifted input uses the native barrel shifter. The other

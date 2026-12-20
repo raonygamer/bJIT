@@ -1235,6 +1235,21 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::eax);
             a.xor_(x86::ebx, x86::edx);
         }) });
+        named.push_back({ &program.ExtractField, generator.Kernel([&]
+        {
+            a.shr(x86::ebx, 16);
+            a.and_(x86::ebx, 255);
+            a.imul(x86::ebx, x86::ebx, 65537);
+            a.add(x86::ebx, x86::ecx);
+        }) });
+        named.push_back({ &program.PositionField, generator.Kernel([&]
+        {
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::ebx, 15);
+            a.shl(x86::ebx, 6);
+            a.and_(x86::edx, 63);
+            a.or_(x86::ebx, x86::edx);
+        }) });
         named.push_back({ &program.ShiftAdd, generator.Kernel([&]
         {
             a.shl(x86::ebx, 5);

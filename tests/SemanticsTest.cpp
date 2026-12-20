@@ -608,6 +608,36 @@ namespace bjit::tests
             }, { { 0x481, 0, 0, 0 }, 0, AllFlags, 0x81 });
         });
 
+        const TestCase ImmediateFields("Immediate shifts and masks extract and position fields with i386 flags", []
+        {
+            Expect("extract a byte from a copy", { 0, 0x89ABCDEF, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::eax, x86::ebx);
+                a.shr(x86::eax, 48);
+                a.and_(x86::eax, 0xFF);
+            }, { { 0xAB, 0x89ABCDEF, 0, 0 }, 0, AllFlags });
+            Expect("discard sign fill", { 0x80F0F001, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.sar(x86::eax, 8);
+                a.and_(x86::eax, 0xFFFFFF);
+            }, { { 0x80F0F0, 0, 0, 0 }, 4, AllFlags });
+            Expect("retain sign fill", { 0x80000000, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.sar(x86::eax, 31);
+                a.and_(x86::eax, 3);
+            }, { { 3, 0, 0, 0 }, 4, AllFlags });
+            Expect("position a nibble", { 0xFFFE, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.and_(x86::eax, 15);
+                a.shl(x86::eax, 6);
+            }, { { 0x380, 0, 0, 0 }, 0, ShiftFlags });
+            Expect("shift into the sign bit", { 0xC0000000, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.and_(x86::eax, 0x7FFFFFFF);
+                a.shl(x86::eax, 1);
+            }, { { 0x80000000, 0, 0, 0 }, 0x884, AllFlags });
+        });
+
         const TestCase FieldShifts("Byte and word shifts preserve neighboring fields when flags are overwritten", []
         {
             Expect("swap nibbles", { 0xdeadbe3c, 0x12345678, 0, 0 }, 0, [](A& a)

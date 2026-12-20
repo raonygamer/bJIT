@@ -90,6 +90,8 @@ namespace bjit::benchmarks
         guest::Address ByteSignMask = 0;     ///< Extract sixteen byte sign bits.
         guest::Address LargePush = 0;        ///< Pass large immediates through the guest stack.
         guest::Address LargeMove = 0;        ///< Consume full-width integer constants.
+        guest::Address ExtractField = 0;     ///< Extract a packed byte after a shift.
+        guest::Address PositionField = 0;    ///< Move a masked nibble into place.
         guest::Address ShiftAdd = 0;         ///< Scale an index and add a base.
         guest::Address SignedField = 0;      ///< Sign-extend the low 17 bits using two shifts.
         guest::Address ClearMask = 0;        ///< Clear selected bits of the loop count.

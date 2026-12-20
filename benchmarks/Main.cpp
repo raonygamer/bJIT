@@ -433,6 +433,14 @@ namespace bjit::benchmarks
             }) },
                 { "large push", &Program::LargePush, n(100e6), MixConstants },
                 { "large move", &Program::LargeMove, n(100e6), MixConstants },
+                { "field extract", &Program::ExtractField, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = ((ebx >> 16) & 255) * 65537 + ecx;
+            }) },
+                { "field position", &Program::PositionField, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = ((ebx & 15) << 6) | (ecx & 63);
+            }) },
                 { "fold shift add", &Program::ShiftAdd, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx = ((ebx << 5) + ecx) ^ 7;
