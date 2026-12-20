@@ -1219,6 +1219,24 @@ namespace bjit::tests
             Expect("fallthrough", { 1, 0, 3, 0x80000000 }, 0, guards, { { 0, 0, 4, 0x80000000 }, 0, AllFlags });
         });
 
+        const TestCase GuardResult("A taken word TEST clears AF and a zero DEC retains only the incoming carry", []
+        {
+            const auto guard = [](A& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::eax, x86::eax);
+                a.jnz(done);
+                a.cmp(x86::ecx, x86::edx);
+                a.dec(x86::ebx);
+                a.jz(done);
+                a.xor_(x86::edx, x86::edx);
+                a.bind(done);
+            };
+            Expect("word bit four", { 0x80000011, 1, 0, 1 }, 0, guard, { { 0x80000011, 1, 0, 1 }, 0x84, AllFlags | 16 });
+            Expect("zero with carry", { 0, 1, 0, 16 }, 0, guard, { { 0, 0, 0, 16 }, 0x45, AllFlags | 16 });
+            Expect("zero without carry", { 0, 1, 16, 1 }, 0, guard, { { 0, 0, 16, 1 }, 0x44, AllFlags | 16 });
+        });
+
         const TestCase NarrowGuards("Byte and word comparisons keep width-specific flags on exit", []
         {
             const auto guards = [](A& a)

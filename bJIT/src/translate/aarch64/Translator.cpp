@@ -471,8 +471,7 @@ namespace bjit::translate
                 {
                     a.bind(exit.Slot);
                     // DEC produced zero from one. Neither AF nor OF is set.
-                    a.mov(FlagResult, wzr);
-                    a.mov(Auxiliary, wzr);
+                    a.mov(FlagResult.x(), std::uint64_t{ 1 } << ClearAF);
                     a.bfc(CV, OverflowBit, 1);
                     Direct(exit.Address, false);
                 }
@@ -480,11 +479,16 @@ namespace bjit::translate
                 {
                     a.bind(exit.Slot);
                     a.mov(CV, wzr);
-                    if (exit.Constant)
-                        a.mov(FlagResult, exit.Constant);
+                    if (!exit.Constant && exit.Width == 32 && exit.Value.id() != FlagResult.id())
+                        StoreLogicWord(exit.Value);
                     else
-                        StoreResult(exit.Value, exit.Width, true);
-                    a.mov(Auxiliary, FlagResult);
+                    {
+                        if (exit.Constant)
+                            a.mov(FlagResult, exit.Constant);
+                        else
+                            StoreResult(exit.Value, exit.Width, true);
+                        a.mov(Auxiliary, FlagResult);
+                    }
                     Direct(exit.Address, false);
                 }
                 for (const auto& exit : compareExits)
@@ -1805,17 +1809,22 @@ namespace bjit::translate
                     a.mov(Auxiliary, result);
             }
 
+            /// @param value Zero-extended logical word. Copy the result and
+            /// suppress AF together, including on a deferred TEST exit.
+            void StoreLogicWord(Gp value)
+            {
+                a.orr(FlagResult.x(), value.x(), std::uint64_t{ 1 } << ClearAF);
+            }
+
             /// @param value Zero-extended logical result.
             /// @param bits Guest operation width.
             void LogicResult(Gp value, unsigned bits)
             {
-                // A logical immediate sets the clear-AF marker in the same
-                // instruction that copies the zero-extended guest word.
                 if (bits == 32 && value.id() != FlagResult.id() && (flagsLive & ZYDIS_CPUFLAG_AF))
                 {
                     if (flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF))
                         a.mov(CV, wzr);
-                    a.orr(FlagResult.x(), value.x(), std::uint64_t{ 1 } << ClearAF);
+                    StoreLogicWord(value);
                     ResultFlags(FlagResult, bits);
                     return;
                 }
