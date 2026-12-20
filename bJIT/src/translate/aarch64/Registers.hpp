@@ -20,7 +20,7 @@ namespace bjit::translate::aarch64
     constexpr Gp Status = w25;      ///< Guest-visible x87 comparison flags and TOP bits.
     constexpr Gp Control = w26;     ///< Guest precision and rounding control.
     constexpr Gp HostStatus = x27;  ///< FPSR on entry.
-    constexpr Gp FlagResult = w28;  ///< Low word for CBZ, high word for sign and byte parity.
+    constexpr Gp FlagResult = w28;  ///< W28 for CBZ, XOR of both halves for sign and byte parity.
     constexpr Gp Target = w17;      ///< Guest destination of a return or indirect transfer.
     constexpr Gp ESP = w4;          ///< Guest stack offset. SP always belongs to the host.
 
@@ -41,33 +41,39 @@ namespace bjit::translate::aarch64
     inline void LoadResult(Assembler& a)
     {
         a.ubfx(w12, Flags, 2, 1);
-        a.eor(w12, w12, 1);
-        a.orr(w12, w12, Flags, lsl(24));
         a.ubfx(FlagResult, Flags, 6, 1);
+        // The low word will be !ZF. XOR with PF ^ ZF to recover !PF.
+        a.eor(w12, w12, FlagResult);
+        a.orr(w12, w12, Flags, lsl(24));
         a.eor(FlagResult, FlagResult, 1);
         a.orr(FlagResult.x(), FlagResult.x(), x12, lsl(32));
     }
 
     /// @param a Destination assembler. W12 is scratch.
-    inline void PackParity(Assembler& a)
+    /// @param sign Include SF when packing the full set of flags.
+    inline void PackParity(Assembler& a, bool sign = false)
     {
-        a.lsr(x12, FlagResult.x(), 32);
-        a.eor(w12, w12, w12, lsr(4));
-        a.eor(w12, w12, w12, lsr(2));
-        a.eon(w12, w12, w12, lsr(1));
+        a.eor(x12, FlagResult.x(), FlagResult.x(), ror(32));
+        a.eor(x12, x12, x12, lsr(4));
+        a.eor(x12, x12, x12, lsr(2));
+        a.eon(x12, x12, x12, lsr(1));
         a.bfi(Flags, w12, 2, 1);
+        if (sign)
+        {
+            // Only the final EON changed the top bit of the upper copy.
+            a.eon(x12, xzr, x12, lsr(63));
+            a.bfi(Flags, w12, 7, 1);
+        }
     }
 
     /// Packs the arithmetic result flags only at an EFLAGS observer.
     /// @param a Destination assembler. W12 and NZCV are scratch.
     inline void PackResult(Assembler& a)
     {
-        PackParity(a);
+        PackParity(a, true);
         a.cmp(FlagResult, 0);
         a.cset(w12, CondCode::kEQ);
         a.bfi(Flags, w12, 6, 1);
-        a.lsr(x12, FlagResult.x(), 63);
-        a.bfi(Flags, w12, 7, 1);
     }
 
     /// Looks up Target. The indirect prefix verifies all 32 bits.

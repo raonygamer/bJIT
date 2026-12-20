@@ -148,9 +148,10 @@ namespace bjit::translate
             else
             {
                 // Only ordered, unequal comparisons have a nonzero low word.
+                // Equality still needs odd parity. Unordered leaves both halves zero.
                 a.cset(w8, CondCode::kVC);
-                a.csel(w10, wzr, w8, CondCode::kEQ);
-                a.orr(FlagResult.x(), x10, x8, lsl(32));
+                a.lsl(x10, x8, 32);
+                a.csel(FlagResult.x(), x10, x8, CondCode::kEQ);
                 a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
                 a.orr(Flags, Flags, w9);
             }
@@ -382,7 +383,7 @@ namespace bjit::translate
                     a.bind(exit.Slot);
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
                     if (exit.Constant)
-                        a.mov(FlagResult.x(), std::uint64_t(exit.Constant) * 0x100000001ULL);
+                        a.mov(FlagResult, exit.Constant);
                     else
                         StoreResult(exit.Value, exit.Width, true);
                     Direct(exit.Address, false);
@@ -1087,20 +1088,12 @@ namespace bjit::translate
             /// @param sign Whether to retain the sign of a narrow result.
             void StoreResult(Gp value, unsigned bits, bool sign)
             {
-                // Keep the two halves independent for BSF, SAHF and imported
-                // flags. An ordinary result supplies both in one instruction.
+                // A W-register write clears the high correction bits. CMP
+                // and TEST already produce W28, so no extra copy is needed.
                 if (bits < 32 && sign)
-                {
                     a.sbfx(FlagResult, value, 0, bits);
-                    value = FlagResult;
-                }
-                // X10 may still hold the high carry bits of a wide intermediate.
-                if (value.id() == w10.id() && bits == 32)
-                {
+                else if (value.id() != FlagResult.id())
                     a.mov(FlagResult, value);
-                    value = FlagResult;
-                }
-                a.orr(FlagResult.x(), value.x(), value.x(), lsl(32));
             }
 
             /// Adds or subtracts into W10. A 64-bit result retains carry or borrow
@@ -1188,12 +1181,14 @@ namespace bjit::translate
                     a.orr(w12, Flags, w12);
                     return { w12, 0 };
                 case 8:
-                    return { FlagResult.x(), 63 };
+                    a.eor(x12, FlagResult.x(), FlagResult.x(), lsr(32));
+                    return { w12, 31 };
                 case 10:
                     PackParity(a);
                     return { Flags, 2 };
                 default:
-                    a.eor(x12, FlagResult.x(), Flags.x(), lsl(52));
+                    a.eor(x12, FlagResult.x(), FlagResult.x(), lsl(32));
+                    a.eor(x12, x12, Flags.x(), lsl(52));
                     if ((code & 14) == 14)
                     {
                         a.cmp(FlagResult, 0);
@@ -2721,7 +2716,11 @@ namespace bjit::translate
             case ZYDIS_MNEMONIC_BSR: {
                 const auto value = Read(src, w8);
                 a.cmp(value, 0);
-                a.bfi(FlagResult.x(), value.x(), 0, 32);
+                // BSF/BSR replace only the zero test. Adjust the high
+                // word so its XOR with the new low word is unchanged.
+                a.eor(x12, FlagResult.x(), FlagResult.x(), lsr(32));
+                a.eor(w12, w12, value);
+                a.orr(FlagResult.x(), value.x(), x12, lsl(32));
                 if (op == ZYDIS_MNEMONIC_BSF)
                 {
                     a.rbit(w10, value);

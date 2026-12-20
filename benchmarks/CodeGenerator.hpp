@@ -48,6 +48,7 @@ namespace bjit::benchmarks
         guest::Address ShortScan = 0;        ///< Short zero-terminated string from the image.
         guest::Address LongScan = 0;         ///< Multiple vectors of nonzero bytes.
         guest::Address ByteScan = 0;         ///< Read bytes through a zero terminator.
+        guest::Address LiveCompare = 0;      ///< Compare used again after a conditional jump.
         guest::Address Select = 0;           ///< Clamp against a stack limit and count values below it.
         guest::Address ByteSelect = 0;       ///< A byte minimum and an unsigned comparison.
         guest::Address Mask = 0;             ///< Select an integer with a carry mask.

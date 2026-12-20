@@ -1031,6 +1031,15 @@ namespace bjit::tests
                 a.setnp(x86::dl);
                 a.lahf();
             }, { { 0xc200, 0x101, 0, 1 }, 0xc0, AllFlags });
+            Expect("nonzero imported flags through signed conditions", { 0, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.push(0x886);
+                a.popfd();
+                a.setg(x86::bl);
+                a.setl(x86::bh);
+                a.setp(x86::cl);
+                a.sets(x86::dl);
+            }, { { 0, 1, 1, 1 }, 0x884, AllFlags });
             Expect("negative byte through test and signed branch", { 0x8100, 0, 0, 0 }, 0, [](A& a)
             {
                 const auto done = a.new_label();

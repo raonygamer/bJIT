@@ -246,6 +246,12 @@ namespace bjit::benchmarks
             {
                 return iterations * 33;
             } },
+                { "live compare", &Program::LiveCompare, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto x = ecx & 255;
+                if (x != 127)
+                    ebx += std::min(x, 127u);
+            }) },
                 { "compare and select", &Program::Select, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto value = ecx & 127;
