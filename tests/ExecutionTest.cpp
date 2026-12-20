@@ -63,6 +63,29 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
         });
 
+        const TestCase PushStackPointer("PUSH ESP saves the old pointer and a merged POP and PUSH reuse the slot", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x89, 0xE2,       // mov edx, esp
+                0x54,             // push esp
+                0x8B, 0x0C, 0x24, // mov ecx, [esp]
+                0x58,             // pop eax
+                0x6A, 0x07,       // push 7
+                0x8B, 0x1C, 0x24, // mov ebx, [esp]
+                0x5E,             // pop esi
+                0xC3,             // ret
+            };
+            const auto stop = Run(Code);
+            if (!stop)
+                return;
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.ECX == stop->Registers.EDX);
+            BJIT_CHECK(stop->Registers.EAX == stop->Registers.EDX);
+            BJIT_CHECK(stop->Registers.EBX == 7);
+            BJIT_CHECK(stop->Registers.ESI == 7);
+            BJIT_CHECK(stop->Registers.ESP == stop->Registers.EDX + 4);
+        });
+
         const TestCase RestoreAndReturn("POP before RET restores the saved value and discards the argument", []
         {
             constexpr std::uint8_t Code[] = {

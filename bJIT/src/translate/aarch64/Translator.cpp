@@ -1063,6 +1063,8 @@ namespace bjit::translate
                 {
                     return ptr(ESP.x(), pending + delta);
                 }
+                if (pending + delta == 0)
+                    return ptr(Base, ESP.x());
                 Offset(w13, ESP, pending + delta);
                 return ptr(Base, x13);
             }
@@ -1070,10 +1072,17 @@ namespace bjit::translate
             /// @param value Guest word to push.
             void Push(Gp value)
             {
-                // Pre-indexing cannot use ESP as the stored value as well.
-                const bool commit = !based && value.id() != ESP.id() && pending - 4 >= -256 && pending - 4 <= 255 && EndsStackRun();
-                if (commit)
-                    a.str(value, ptr_pre(ESP.x(), pending - 4));
+                // PUSH ESP stores the old value. Otherwise the final push can
+                // use the updated ESP as the arena index or write it back.
+                const int offset = pending - 4;
+                const bool commit = value.id() != ESP.id() && (based || (offset >= -256 && offset <= 255)) && EndsStackRun();
+                if (commit && based)
+                {
+                    Offset(ESP, ESP, offset);
+                    a.str(value, ptr(Base, ESP.x()));
+                }
+                else if (commit)
+                    a.str(value, ptr_pre(ESP.x(), offset));
                 else
                     a.str(value, Stack(-4));
                 Adjust(-4, commit);
