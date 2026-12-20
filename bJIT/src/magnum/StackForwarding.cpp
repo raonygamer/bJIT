@@ -145,14 +145,16 @@ namespace bjit::magnum
         /// @param prefix The instructions before the load in this block.
         /// @param load A vector load from the stack.
         /// @return Whether the destination still holds the aligned store to this exact slot.
-        /// @note As with stashes, the stack is private to the thread. Only ordinary
-        /// integer moves that leave ESP, memory and every XMM untouched may intervene.
+        /// @note As with stashes, the stack is private to the thread. A scalar
+        /// operation keeps the upper lanes intact if its result is stored back
+        /// into the low lane before the reload.
         bool CanReuse(std::span<const translate::DecodedInstruction> prefix, const translate::DecodedInstruction& load)
         {
             if (load.Instruction.mnemonic != ZYDIS_MNEMONIC_MOVAPS)
             {
                 return false;
             }
+            bool lowStored = false;
             for (auto i = prefix.size(); i != 0;)
             {
                 const auto& prior = prefix[--i];
@@ -162,14 +164,20 @@ namespace bjit::magnum
                 }
                 const auto& destination = prior.Operands[0];
                 const auto& source = prior.Operands[1];
-                if (prior.Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS)
-                {
-                    return IsStackOperand(destination) && IsGuestXMM(source) && source.reg.value == load.Operands[0].reg.value && destination.mem.segment == load.Operands[1].mem.segment && destination.mem.disp.value == load.Operands[1].mem.disp.value;
-                }
-                if (prior.Instruction.mnemonic != ZYDIS_MNEMONIC_MOV || !IsStoredGPR(destination))
-                {
+                const auto op = prior.Instruction.mnemonic;
+                if ((op == ZYDIS_MNEMONIC_MOV || op == ZYDIS_MNEMONIC_LEA) && IsStoredGPR(destination))
+                    continue;
+                if (lowStored && (op == ZYDIS_MNEMONIC_SQRTSS || op == ZYDIS_MNEMONIC_RSQRTSS) && destination.reg.value == load.Operands[0].reg.value)
+                    continue;
+                if (op != ZYDIS_MNEMONIC_MOVAPS && op != ZYDIS_MNEMONIC_MOVSS)
                     return false;
-                }
+                const auto& slot = load.Operands[1].mem;
+                if (!IsStackOperand(destination) || !IsGuestXMM(source) || source.reg.value != load.Operands[0].reg.value ||
+                    destination.mem.segment != slot.segment || destination.mem.disp.value != slot.disp.value)
+                    return false;
+                if (op == ZYDIS_MNEMONIC_MOVAPS)
+                    return true;
+                lowStored = true;
             }
             return false;
         }

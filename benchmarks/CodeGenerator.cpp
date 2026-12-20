@@ -1104,6 +1104,24 @@ namespace bjit::benchmarks
         };
         lanes(program.MixedLanes, true);
         lanes(program.StoredLanes, false);
+        named.push_back({ &program.VectorRoot, generator.Kernel([&]
+        {
+            a.mov(x86::edi, x86::esp);
+            a.and_(x86::esp, -16);
+            a.sub(x86::esp, 16);
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 1023);
+            a.cvtsi2ss(x86::xmm0, x86::edx);
+            a.shufps(x86::xmm0, x86::xmm0, 0);
+            a.mulss(x86::xmm0, x86::xmm0);
+            a.movaps(x86::ptr(x86::esp), x86::xmm0);
+            a.sqrtss(x86::xmm0, x86::xmm0);
+            a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+            a.movaps(x86::xmm0, x86::ptr(x86::esp));
+            a.cvttss2si(x86::edx, x86::xmm0);
+            a.add(x86::ebx, x86::edx);
+            a.mov(x86::esp, x86::edi);
+        }) });
         named.push_back({ &program.StackReload, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::esp);

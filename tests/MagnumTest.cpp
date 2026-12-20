@@ -339,6 +339,28 @@ namespace bjit::tests
             BJIT_CHECK(changed && changed->EAX == 0x42 && changed->EDX == 0xFFFFFFFF);
         });
 
+        const TestCase UpdatedVector("A scalar result refreshes only the matching lane of a stored vector", []
+        {
+            std::uint8_t code[] = {
+                0xB8, 0, 0, 0x80, 0x40,             // mov eax, 4.0f
+                0x66, 0x0F, 0x6E, 0xC0,             // movd xmm0, eax
+                0x0F, 0xC6, 0xC0, 0x00,             // shufps xmm0, xmm0, 0
+                0x0F, 0x29, 0x44, 0x24, 0x10,       // movaps [esp+16], xmm0
+                0xF3, 0x0F, 0x51, 0xC0,             // sqrtss xmm0, xmm0
+                0x8D, 0x4C, 0x24, 0x18,             // lea ecx, [esp+24]
+                0xF3, 0x0F, 0x11, 0x44, 0x24, 0x10, // movss [esp+16], xmm0
+                0x0F, 0x28, 0x44, 0x24, 0x10,       // movaps xmm0, [esp+16]
+            };
+            const auto lanes = Run(code, 1);
+            BJIT_CHECK(lanes && lanes->EAX == 0x40000000 && lanes->EBX == 0x40800000);
+            BJIT_CHECK(lanes && lanes->ECX == lanes->EBX && lanes->EDX == lanes->EBX);
+            const auto watched = Run(code, 0, SyntheticXBE::TextAddress + sizeof(Prologue) + 26);
+            BJIT_CHECK(watched && watched->EAX == 0x40000000 && watched->EBX == 0x40800000);
+            code[sizeof(code) - 6] = 0x14; // movss [esp+20], xmm0
+            const auto other = Run(code, 1);
+            BJIT_CHECK(other && other->EAX == 0x40800000 && other->EBX == 0x40000000);
+        });
+
         const TestCase RebuildsLanes("Magnum builds a stack load from stashed stores and memory", []
         {
             const std::optional<Lanes> lanes = Run(MixedLanes, 1);

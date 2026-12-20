@@ -372,6 +372,10 @@ namespace bjit::benchmarks
                 { "vector movups", &Program::UnalignedStore, n(200e6), std::identity{} },
                 { "vector lanes mixed", &Program::MixedLanes, n(50e6), RebuildVector },
                 { "vector lanes stored", &Program::StoredLanes, n(50e6), RebuildVector },
+                { "vector root", &Program::VectorRoot, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += ecx & 1023;
+            }) },
                 { "vector stack", &Program::StackReload, n(100e6), std::identity{} },
                 { "sse scalar", &Program::SSE, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
