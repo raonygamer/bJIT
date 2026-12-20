@@ -1130,6 +1130,33 @@ namespace bjit::tests
             }, { 0x137F, 0x1F7F, 0x0040 });
         });
 
+        const TestCase ScalarPointers("scalar reloads through pointers keep the slot and all four lanes", []
+        {
+            Expect("stack pointers", { Bits(2.f), Bits(3.f) }, [](A& a)
+            {
+                a.push(In(0));
+                a.push(In(1));
+                a.movss(x86::xmm0, In(1));
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                a.lea(x86::edx, x86::ptr(x86::esp));
+                a.movss(x86::xmm1, x86::dword_ptr(x86::edx));
+                a.shufps(x86::xmm1, x86::xmm1, 0);
+                a.addss(x86::xmm1, x86::xmm0);
+                a.movups(Out(0, 16), x86::xmm1);
+                a.lea(x86::eax, x86::ptr(x86::esp, 4));
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                a.movss(x86::xmm1, x86::dword_ptr(x86::eax, -4));
+                a.movups(Out(4, 16), x86::xmm1);
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                a.lea(x86::edx, x86::ptr(x86::esp, 4));
+                a.movss(x86::xmm1, x86::dword_ptr(x86::edx));
+                a.shufps(x86::xmm1, x86::xmm1, 0);
+                a.movups(Out(8, 16), x86::xmm1);
+                a.pop(Out(12));
+                a.pop(Out(13));
+            }, { Bits(6.f), Bits(3.f), Bits(3.f), Bits(3.f), Bits(3.f), 0, 0, 0, Bits(2.f), Bits(2.f), Bits(2.f), Bits(2.f), Bits(3.f), Bits(2.f) });
+        });
+
         const TestCase X87Precision("x87 arithmetic rounds to the control word's precision, as the i386 does", []
         {
             // Direct3D leaves the x87 at 24 bits: BLACK's sorted lists compare a priority on the

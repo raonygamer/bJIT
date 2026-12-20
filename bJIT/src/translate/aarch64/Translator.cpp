@@ -2507,6 +2507,10 @@ namespace bjit::translate
             /// @return Whether a following shuffle can read this move's source directly.
             bool ForwardShuffle();
 
+            unsigned broadcast = 0; ///< Index of the shuffle already emitted with MOVSS.
+            /// @return Whether the following shuffle broadcasts the loaded lane.
+            bool BroadcastsScalar() const;
+
             /// Permute four dwords from one source.
             /// @param out Destination vector, possibly also the input.
             /// @param in Source vector.
@@ -3573,23 +3577,37 @@ namespace bjit::translate
 
     std::optional<Vec> BlockBuilder::ForwardScalar(const ZydisDecodedOperand& load) const
     {
-        if (!index || scalarStore != index || !block.T2 || block.Debug || decoded[index].IsBarrier() || decoded[index].Ruled ||
-            load.mem.base != ZYDIS_REGISTER_ESP || load.mem.index != ZYDIS_REGISTER_NONE || load.mem.segment != ZYDIS_REGISTER_SS)
+        if (!scalarStore || index - scalarStore > 1 || !block.T2 || block.Debug || decoded[index].IsBarrier() || decoded[index].Ruled ||
+            decoded[index].Instruction.address_width != 32 || load.mem.index != ZYDIS_REGISTER_NONE || load.mem.segment == ZYDIS_REGISTER_FS)
             return std::nullopt;
 
-        const auto& store = decoded[index - 1];
+        const auto& store = decoded[scalarStore - 1];
         const auto& dst = store.Operands[0].mem;
         if (store.IsBarrier() || store.Ruled || store.Instruction.address_width != 32 || dst.index != ZYDIS_REGISTER_NONE || dst.segment == ZYDIS_REGISTER_FS)
             return std::nullopt;
-        if (dst.base == ZYDIS_REGISTER_ESP)
+
+        // A pointer to the same stack slot can appear on either side of the
+        // transfer. Only a full-width LEA can establish that alias.
+        const auto alias = [](const DecodedInstruction& lea, const auto& pointer, const auto& slot)
         {
-            if (dst.segment == ZYDIS_REGISTER_SS && dst.disp.value == load.mem.disp.value)
+            const auto& address = lea.Operands[1].mem;
+            return lea.Instruction.mnemonic == ZYDIS_MNEMONIC_LEA && !lea.IsBarrier() && !lea.Ruled && lea.Instruction.address_width == 32 &&
+                   lea.Operands[0].size == 32 && lea.Operands[0].reg.value == pointer.base && pointer.base != ZYDIS_REGISTER_ESP &&
+                   address.base == ZYDIS_REGISTER_ESP && address.index == ZYDIS_REGISTER_NONE && address.disp.value + pointer.disp.value == slot.disp.value;
+        };
+        if (dst.base == ZYDIS_REGISTER_ESP && dst.segment == ZYDIS_REGISTER_SS)
+        {
+            if (index == scalarStore && load.mem.base == ZYDIS_REGISTER_ESP && load.mem.segment == ZYDIS_REGISTER_SS && dst.disp.value == load.mem.disp.value)
+                return storedLane;
+            // The compiler schedules the LEA immediately before or after the store.
+            if (index >= 2 && alias(decoded[index == scalarStore ? index - 2 : index - 1], load.mem, dst))
                 return storedLane;
             return std::nullopt;
         }
 
-        // Some scalar returns form a pointer to the stack slot before the
-        // final SSE arithmetic and then write through that pointer.
+        if (index != scalarStore || load.mem.base != ZYDIS_REGISTER_ESP || load.mem.segment != ZYDIS_REGISTER_SS)
+            return std::nullopt;
+        // Scalar returns can compute the output pointer before the final SSE arithmetic.
         for (unsigned i = index - 1; i && index - i <= 2;)
         {
             const auto& prev = decoded[--i];
@@ -3598,9 +3616,7 @@ namespace bjit::translate
             const auto op = prev.Instruction.mnemonic;
             if (op == ZYDIS_MNEMONIC_ADDSS || op == ZYDIS_MNEMONIC_MULSS || op == ZYDIS_MNEMONIC_SUBSS || op == ZYDIS_MNEMONIC_DIVSS)
                 continue;
-            const auto& address = prev.Operands[1].mem;
-            if (op == ZYDIS_MNEMONIC_LEA && prev.Operands[0].reg.value == dst.base && address.base == ZYDIS_REGISTER_ESP &&
-                address.index == ZYDIS_REGISTER_NONE && dst.disp.value + address.disp.value == load.mem.disp.value)
+            if (alias(prev, dst, load.mem))
                 return storedLane;
             break;
         }
@@ -3630,6 +3646,18 @@ namespace bjit::translate
             }
         }
         a.ins(out.s(0), v29.s(0));
+    }
+
+    bool BlockBuilder::BroadcastsScalar() const
+    {
+        const auto& load = decoded[index];
+        if (!block.T2 || block.Debug || index + 1 == decoded.size() || load.IsBarrier() || load.Ruled)
+            return false;
+        const auto& next = decoded[index + 1];
+        const auto reg = load.Operands[0].reg.value;
+        return next.Instruction.mnemonic == ZYDIS_MNEMONIC_SHUFPS && !next.IsBarrier() && !next.Ruled &&
+               next.Operands[0].reg.value == reg && next.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+               next.Operands[1].reg.value == reg && !next.Operands[2].imm.value.u;
     }
 
     bool BlockBuilder::ForwardShuffle()
@@ -3775,7 +3803,13 @@ namespace bjit::translate
                 {
                     if (const auto lane = ForwardScalar(src))
                     {
-                        a.fmov(out.s(), *lane);
+                        if (BroadcastsScalar())
+                        {
+                            a.dup(out.s4(), lane->s(0));
+                            broadcast = index + 1;
+                        }
+                        else
+                            a.fmov(out.s(), *lane);
                         return true;
                     }
                 }
@@ -3787,7 +3821,13 @@ namespace bjit::translate
                 }
                 else if (src.size == 32)
                 {
-                    a.ldr(out.s(), address);
+                    if (!address.has_index() && !address.offset() && BroadcastsScalar())
+                    {
+                        a.ld1r(out.s4(), address);
+                        broadcast = index + 1;
+                    }
+                    else
+                        a.ldr(out.s(), address);
                 }
                 else if (src.size == 64)
                 {
@@ -4021,6 +4061,9 @@ namespace bjit::translate
             a.zip2(out.s4(), out.s4(), in.s4());
             return true;
         case ZYDIS_MNEMONIC_SHUFPS:
+            if (index && index == broadcast)
+                return true;
+            [[fallthrough]];
         case ZYDIS_MNEMONIC_PSHUFD:
         case ZYDIS_MNEMONIC_PSHUFW:
             if (op == ZYDIS_MNEMONIC_PSHUFW)

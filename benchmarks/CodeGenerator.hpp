@@ -62,6 +62,8 @@ namespace bjit::benchmarks
         guest::Address StackReload = 0;      ///< A round trip through an aligned stack slot.
         guest::Address SSE = 0;              ///< A micro kernel: scalar single-precision multiply and add.
         guest::Address ScalarChain = 0;      ///< Scalar arithmetic starting with cleared upper lanes.
+        guest::Address StackBroadcast = 0;   ///< Scalar stack temporary reloaded through a pointer.
+        guest::Address LoadBroadcast = 0;    ///< Scalar argument replicated to four lanes.
         guest::Address LengthSquared = 0;    ///< Three squares summed with SSE1 shuffles.
         guest::Address FloatParity = 0;      ///< Floating equality through LAHF and TEST AH.
         guest::Address ScheduledBounds = 0;  ///< SSE comparisons separated from jumps by moves.

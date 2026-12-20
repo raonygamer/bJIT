@@ -922,6 +922,36 @@ namespace bjit::benchmarks
             a.cvttss2si(x86::edx, x86::xmm1);
             a.add(x86::ebx, x86::edx);
         }) });
+        const auto broadcast = [&](guest::Address& address, bool stack)
+        {
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                if (stack)
+                {
+                    a.mov(x86::edx, x86::ebx);
+                    a.and_(x86::edx, 1023);
+                    a.inc(x86::edx);
+                    a.movd(x86::xmm0, x86::edx);
+                    a.push(x86::eax);
+                    a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                    a.lea(x86::edx, x86::ptr(x86::esp));
+                }
+                else
+                {
+                    // Broadcast the original count from the argument slot.
+                    a.lea(x86::edx, x86::ptr(x86::esp, 20));
+                }
+                a.movss(x86::xmm1, x86::dword_ptr(x86::edx));
+                a.shufps(x86::xmm1, x86::xmm1, 0);
+                a.movhlps(x86::xmm1, x86::xmm1);
+                a.movd(x86::eax, x86::xmm1);
+                a.add(x86::ebx, x86::eax);
+                if (stack)
+                    a.pop(x86::edx);
+            }) });
+        };
+        broadcast(program.StackBroadcast, true);
+        broadcast(program.LoadBroadcast, false);
         named.push_back({ &program.LengthSquared, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);

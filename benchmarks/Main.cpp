@@ -291,6 +291,14 @@ namespace bjit::benchmarks
                 const auto x = ecx & 1023;
                 ebx += 2 * x * x - x;
             }) },
+                { "stack broadcast", &Program::StackBroadcast, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
+            {
+                ebx += (ebx & 1023) + 1;
+            }) },
+                { "load broadcast", &Program::LoadBroadcast, n(50e6), [](std::uint32_t count)
+            {
+                return count * count;
+            } },
                 { "sse length squared", &Program::LengthSquared, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto x = ecx & 1023;
