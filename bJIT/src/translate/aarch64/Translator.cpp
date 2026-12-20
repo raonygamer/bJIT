@@ -1798,6 +1798,27 @@ namespace bjit::translate
                             a.lsr(reg, reg, w1);
                         return;
                     }
+                    if (op == ZYDIS_MNEMONIC_SHL)
+                    {
+                        // Bit 32 of the wide shift is the guest carry. Skip
+                        // all flag writes for a zero count, including CL=32.
+                        const auto done = a.new_label();
+                        a.and_(w9, w1, 31);
+                        a.cbz(w9, done);
+                        a.lsl(x10, reg.x(), x9);
+                        if (flagsLive & ZYDIS_CPUFLAG_CF)
+                            a.bfxil(Flags.x(), x10, 32, 1);
+                        if (flagsLive & ZYDIS_CPUFLAG_OF)
+                        {
+                            a.eor(x11, x10, x10, lsr(1));
+                            a.lsr(w11, w11, 31);
+                            a.bfi(Flags, w11, 11, 1);
+                        }
+                        a.mov(reg, w10);
+                        ResultFlags(reg, 32);
+                        a.bind(done);
+                        return;
+                    }
                 }
                 const Gp value = Read(args[0], w8);
                 const Label done = a.new_label();

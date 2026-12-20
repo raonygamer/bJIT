@@ -165,6 +165,11 @@ namespace bjit::benchmarks
                 if (value > 1 && value < 63)
                     ebx += value;
             }) },
+                { "variable shift carry", &Program::ShiftCarry, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto wide = std::uint64_t{ 0x89221133 } << (ecx & 31);
+                ebx += std::uint32_t(wide) + ((wide >> 32) & 1u);
+            }) },
                 { "variable shifts", &Program::BitMask, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto shift = ecx & 31;

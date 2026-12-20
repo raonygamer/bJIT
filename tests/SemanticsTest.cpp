@@ -358,6 +358,14 @@ namespace bjit::tests
             {
                 a.sar(x86::eax, 31);
             }, { { 0xFFFFFFFF, 0, 0, 0 }, 0x84, ShiftFlags, 0 });
+            Expect("shl sign out by cl", { 0, 0, 0x21, 0x80000000 }, 0, [](A& a)
+            {
+                a.shl(x86::edx, x86::cl);
+            }, { { 0, 0, 0x21, 0 }, 0x845, ShiftFlags | 0x800, 0 });
+            Expect("shl carry by 31", { 0, 0, 31, 3 }, 0, [](A& a)
+            {
+                a.shl(x86::edx, x86::cl);
+            }, { { 0, 0, 31, 0x80000000 }, 0x85, ShiftFlags, 0 });
             Expect("stc; shl edx, cl by 0", { 0, 0, 0x20, 0x1234 }, 0, [](A& a)
             {
                 a.stc();
