@@ -1179,6 +1179,21 @@ namespace bjit::tests
             };
             Expect("match inside loop", { 0, 0, 17, 0 }, 0, search, { { 17, 0, 17, 0 }, 0x44, AllFlags });
             Expect("search exhausted", { 0, 0, 37, 0 }, 0, search, { { 32, 0, 37, 0 }, 0, AllFlags });
+            Expect("indexed search wraps before relocation", { 0x40000000, 0, 7, 0 }, 4, [](A& a)
+            {
+                a.mov(x86::dword_ptr(Buffer + 4), 5);
+                a.mov(x86::dword_ptr(Buffer + 8), 6);
+                a.mov(x86::dword_ptr(Buffer + 12), 7);
+                const auto loop = a.new_label();
+                const auto end = a.new_label();
+                a.bind(loop);
+                a.cmp(x86::ecx, x86::ptr_abs(Buffer, x86::eax, 2, 4));
+                a.je(end);
+                a.inc(x86::eax);
+                a.cmp(x86::eax, 0x40000004);
+                a.jb(loop);
+                a.bind(end);
+            }, { { 0x40000003, 0, 7, 0 }, 0x44, AllFlags, 4 });
             Expect("signed loop", { 0xffffffc0, 0, 0, 0 }, 0, [](x86::Assembler& a)
             {
                 const auto loop = a.new_label();

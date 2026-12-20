@@ -823,6 +823,16 @@ namespace bjit::benchmarks
         };
         countUp(program.CountUp, false);
         countUp(program.MemoryLimit, true);
+        named.push_back({ &program.IndexedLoop, generator.Kernel([&]
+        {
+            const auto loop = a.new_label();
+            a.xor_(x86::esi, x86::esi);
+            a.bind(loop);
+            a.add(x86::ebx, x86::ptr(offsets, x86::esi, 2, 0, 4));
+            a.inc(x86::esi);
+            a.cmp(x86::esi, 16);
+            a.jl(loop);
+        }) });
         named.push_back({ &program.ScheduledLoop, generator.Kernel([&]
         {
             const auto loop = a.new_label();

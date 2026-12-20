@@ -279,6 +279,11 @@ namespace bjit::benchmarks
             }) },
                 { "count up 32", &Program::CountUp, n(5e6), CountSum },
                 { "count up memory", &Program::MemoryLimit, n(5e6), CountSum },
+                { "count up table", &Program::IndexedLoop, n(10e6), [](std::uint32_t iterations)
+            {
+                // Sum the sixteen entries 3*i + 1.
+                return iterations * (3u * 15 * 16 / 2 + 16);
+            } },
                 { "count down store", &Program::ScheduledLoop, n(5e6), [](std::uint32_t iterations)
             {
                 return iterations * (32u * 33 / 2);

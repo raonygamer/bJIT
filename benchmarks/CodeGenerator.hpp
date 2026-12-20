@@ -49,6 +49,7 @@ namespace bjit::benchmarks
         guest::Address CountSelect = 0;      ///< Track the largest value with a conditional move.
         guest::Address CountScalar = 0;      ///< Stop summing scalar floats at the requested limit.
         guest::Address CountSearch = 0;      ///< Count to a matching index or the end of a range.
+        guest::Address IndexedLoop = 0;      ///< Sum a fixed table with a scaled index.
         guest::Address CountUp = 0;          ///< A signed compare and branch over 32 additions.
         guest::Address ScheduledLoop = 0;    ///< Counter with a store before the branch.
         guest::Address ShortCopy = 0;        ///< Copy a short zero-terminated string.

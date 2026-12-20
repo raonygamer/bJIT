@@ -330,11 +330,11 @@ namespace bjit::translate
                 a.adr(x15, slot);
             }
 
-            /// Keep both invariant addresses across simple loops.
-            /// Calls, observers, rules and string operations can reuse X15.
-            /// Absolute and indexed globals can also claim X17.
+            /// Keep the link slot in X15 and the entry in X16 across simple
+            /// loops. X17 can hold one global page or indexed table base.
             void PrepareLoop()
             {
+                std::optional<std::uint32_t> global;
                 for (const auto& ins : decoded.first(decoded.size() - 1))
                 {
                     if (ins.IsBarrier() || ins.Ruled)
@@ -362,6 +362,9 @@ namespace bjit::translate
                     case ZYDIS_MNEMONIC_OR:
                     case ZYDIS_MNEMONIC_XOR:
                     case ZYDIS_MNEMONIC_IMUL:
+                    case ZYDIS_MNEMONIC_NOT:
+                    case ZYDIS_MNEMONIC_ROL:
+                    case ZYDIS_MNEMONIC_ROR:
                     case ZYDIS_MNEMONIC_SHL:
                     case ZYDIS_MNEMONIC_SHR:
                     case ZYDIS_MNEMONIC_SAR:
@@ -380,12 +383,20 @@ namespace bjit::translate
                     for (unsigned n = 0; n < ins.Instruction.operand_count_visible; ++n)
                     {
                         const auto& operand = ins.Operands[n];
-                        if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.base == ZYDIS_REGISTER_NONE)
+                        if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.base != ZYDIS_REGISTER_NONE)
+                            continue;
+                        constexpr unsigned mask = (1u << guest::WriteMarks::PageShift) - 1;
+                        const auto offset = std::uint32_t(operand.mem.disp.value);
+                        const auto address = operand.mem.index == ZYDIS_REGISTER_NONE ? offset & ~mask : offset;
+                        if (global && *global != address)
                             return;
+                        global = address;
                     }
                 }
                 LinkAddress(decoded.front().Address);
-                a.adr(Target.x(), startLabel);
+                a.adr(x16, startLabel);
+                if (global)
+                    GlobalBase(*global);
                 loopBody = a.new_label();
                 a.bind(loopBody);
             }
@@ -827,7 +838,7 @@ namespace bjit::translate
                         // the addition in W registers for guest wraparound.
                         const auto displacement = std::uint32_t(m.disp.value);
                         const auto& ins = decoded[index];
-                        if (block.T2 && !block.Debug && !ins.IsBarrier() && !ins.Ruled && (!based || arm::Utils::is_add_sub_imm(displacement)))
+                        if (block.T2 && !block.Debug && !ins.IsBarrier() && !ins.Ruled && (!based || globalAddress == displacement || arm::Utils::is_add_sub_imm(displacement)))
                         {
                             GlobalBase(displacement);
                             base = Target;
@@ -1450,14 +1461,14 @@ namespace bjit::translate
                     const bool prepared = loopBody.is_valid();
                     if (!prepared)
                         LinkAddress(taken);
-                    a.ldar(x16, ptr(x15));
+                    a.ldar(x14, ptr(x15));
                     if (!prepared)
-                        a.adr(x14, startLabel);
-                    a.ccmp(x16, prepared ? Target.x() : x14, 0, loopBranch->Condition);
+                        a.adr(x16, startLabel);
+                    a.ccmp(x14, x16, 0, loopBranch->Condition);
                     a.b_eq(prepared ? loopBody : startLabel);
 
                     // Recompute the flags on exit or invalidation, preserving
-                    // X15 and X16 for a miss. Only DEC changed its operand.
+                    // X14 and X15 for a miss. Only DEC changed its operand.
                     if (operation == ZYDIS_MNEMONIC_DEC)
                     {
                         const auto reg = Register(operands[0].reg.value);
@@ -1474,7 +1485,7 @@ namespace bjit::translate
                         WordArithmetic(operation, operands[0], operands[1], operation == ZYDIS_MNEMONIC_CMP ? ComparisonState::Inputs : ComparisonState::Fresh);
                     const auto done = a.new_label();
                     a.b(arm::negate_cond(loopBranch->Condition), done);
-                    a.br(x16);
+                    a.br(x14);
                     a.bind(done);
                     JumpTo(next);
                     return;
