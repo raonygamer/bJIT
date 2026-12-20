@@ -403,6 +403,13 @@ namespace bjit::translate
                     CompareFlags(a, false);
                     Direct(exit.Address, false);
                 }
+                for (const auto& fault : divideFaults)
+                {
+                    a.bind(fault.Slot);
+                    a.mov(w16, unsigned(guest::FaultKind::Arithmetic));
+                    a.str(w16, Field(offsetof(ThreadContext, Fault)));
+                    Stop(guest::StopReason::Fault, fault.Address);
+                }
                 if (!checks.empty())
                 {
                     const auto start = Position();
@@ -611,6 +618,7 @@ namespace bjit::translate
             std::vector<Link> decrementExits;            ///< Zero exits that preserve carry.
             std::vector<Link> equalExits;                ///< Taken paths that need the flags for equality.
             std::vector<Link> floatExits;                ///< Taken paths that need FCMP converted.
+            std::vector<Link> divideFaults;              ///< Divide errors before writing either guest result.
             std::vector<Link> links;                     ///< Direct exits.
             Label returnMiss;                            ///< Shared by invalidated and mismatched return addresses.
             std::vector<Check> checks;                   ///< Return address literals.
@@ -2050,6 +2058,106 @@ namespace bjit::translate
                 a.bind(done);
             }
 
+            /// @param sign Signed or unsigned division.
+            /// @return Whether CDQ or XOR EDX,EDX just extended EAX.
+            bool ExtendedDividend(bool sign) const
+            {
+                if (!index || !block.T2 || block.Debug || decoded[index].Ruled || decoded[index].IsBarrier())
+                    return false;
+                const auto& prev = decoded[index - 1];
+                if (prev.Ruled || prev.IsBarrier())
+                    return false;
+                if (sign)
+                    return prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CDQ;
+                const auto edx = [](const auto& op)
+                {
+                    return op.type == ZYDIS_OPERAND_TYPE_REGISTER && op.reg.value == ZYDIS_REGISTER_EDX;
+                };
+                return prev.Instruction.mnemonic == ZYDIS_MNEMONIC_XOR && edx(prev.Operands[0]) && edx(prev.Operands[1]);
+            }
+
+            /// @param bits Width of the byte or word result in W10.
+            /// @param sign Compare against sign or zero extension to detect overflow.
+            void CheckNarrow(unsigned bits, bool sign)
+            {
+                if (sign)
+                    a.cmp(w10, w10, bits == 8 ? sxtb(0) : sxth(0));
+                else
+                    a.cmp(w10, w10, bits == 8 ? uxtb(0) : uxth(0));
+            }
+
+            /// @param divisor Original register or zero-extended operand.
+            /// @param bits Width of the quotient and remainder.
+            /// @param sign Whether this is IDIV.
+            void Divide(Gp divisor, unsigned bits, bool sign)
+            {
+                Flush();
+                const auto fault = a.new_label();
+                divideFaults.push_back({ fault, decoded[index].Address });
+                if (bits == 32)
+                {
+                    // EAX and EDX must retain their guest values on a fault.
+                    if (ExtendedDividend(sign))
+                    {
+                        a.cbz(divisor, fault);
+                        if (sign)
+                        {
+                            // Only INT_MIN / -1 can overflow after CDQ.
+                            a.negs(w8, w0);
+                            a.ccmn(divisor, 1, 0, CondCode::kVS);
+                            a.b_eq(fault);
+                            a.sdiv(w10, w0, divisor);
+                        }
+                        else
+                            a.udiv(w10, w0, divisor);
+                    }
+                    else
+                    {
+                        a.orr(x8, x0, x2, lsl(32));
+                        if (sign)
+                        {
+                            a.cbz(divisor, fault);
+                            a.sxtw(x9, divisor);
+                            a.sdiv(x10, x8, x9);
+                            a.cmp(x10, w10, sxtw(0));
+                            a.b_ne(fault);
+                        }
+                        else
+                        {
+                            // The quotient fits exactly when EDX is below the
+                            // divisor. This also rejects division by zero.
+                            a.cmp(w2, divisor);
+                            a.b_hs(fault);
+                            a.udiv(x10, x8, divisor.x());
+                        }
+                    }
+                    // The remainder fits in one word, even for signed division.
+                    a.msub(w2, w10, divisor, w0);
+                    a.mov(w0, w10);
+                    return;
+                }
+
+                a.cbz(divisor, fault);
+                if (bits == 8 && sign)
+                    a.sxth(w8, w0);
+                else
+                    a.uxth(w8, w0);
+                if (bits == 16)
+                    a.bfi(w8, w2, 16, 16);
+                if (sign)
+                {
+                    a.sbfx(w9, divisor, 0, bits);
+                    a.sdiv(w10, w8, w9);
+                }
+                else
+                    a.udiv(w10, w8, divisor);
+                CheckNarrow(bits, sign);
+                a.b_ne(fault);
+                a.msub(w11, w10, divisor, w8);
+                a.bfi(w0, w10, 0, bits);
+                a.bfi(bits == 8 ? w0 : w2, w11, bits == 8 ? 8 : 0, bits);
+            }
+
             /// @param op Signed or unsigned multiplication or division.
             /// @param args Decoded operands.
             void Product(ZydisMnemonic op, const ZydisDecodedOperand* args)
@@ -2059,115 +2167,66 @@ namespace bjit::translate
                 const unsigned count = decoded[index].Instruction.operand_count_visible;
                 const Gp first = count == 1 ? w0 : Read(args[count - 2], w8);
                 const Gp second = Read(args[count - 1], w9);
-                if (bits == 32 && op == ZYDIS_MNEMONIC_IMUL && count > 1)
-                {
-                    const Gp result = Register(args[0].reg.value);
-                    if (flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF))
-                    {
-                        a.smull(x10, first, second);
-                        a.cmp(x10, w10, sxtw(0));
-                        a.cset(w12, CondCode::kNE);
-                        if (flagsLive & ZYDIS_CPUFLAG_CF)
-                            a.bfi(Flags, w12, 0, 1);
-                        if (flagsLive & ZYDIS_CPUFLAG_OF)
-                            a.bfi(Flags, w12, 11, 1);
-                        a.mov(result, w10);
-                    }
-                    else
-                        a.mul(result, first, second);
-                    return;
-                }
-                if (sign)
-                {
-                    a.sbfx(x9, second.x(), 0, bits);
-                }
-                else
-                {
-                    a.ubfx(x9, second.x(), 0, bits);
-                }
                 if (op == ZYDIS_MNEMONIC_DIV || op == ZYDIS_MNEMONIC_IDIV)
                 {
-                    Flush();
-                    const Label fault = a.new_label();
-                    const Label done = a.new_label();
-                    a.cbz(x9, fault);
-                    a.mov(w8, w0);
-                    if (bits != 8)
-                    {
-                        a.bfi(x8, x2, bits, bits);
-                    }
-                    if (sign)
-                    {
-                        a.sbfx(x8, x8, 0, bits * 2);
-                    }
-                    else
-                    {
-                        a.ubfx(x8, x8, 0, bits * 2);
-                    }
-                    if (sign)
-                    {
-                        a.sdiv(x10, x8, x9);
-                    }
-                    else
-                    {
-                        a.udiv(x10, x8, x9);
-                    }
-                    if (sign)
-                    {
-                        a.sbfx(x11, x10, 0, bits);
-                    }
-                    else
-                    {
-                        a.ubfx(x11, x10, 0, bits);
-                    }
-                    a.cmp(x10, x11);
-                    a.b_ne(fault);
-                    a.msub(x11, x10, x9, x8);
-                    a.bfi(w0, w10, 0, bits);
-                    a.bfi(bits == 8 ? w0 : w2, w11, bits == 8 ? 8 : 0, bits);
-                    a.b(done);
-                    a.bind(fault);
-                    a.mov(w16, unsigned(guest::FaultKind::Arithmetic));
-                    a.str(w16, Field(offsetof(ThreadContext, Fault)));
-                    Stop(guest::StopReason::Fault, decoded[index].Address);
-                    ended = false;
-                    a.bind(done);
+                    Divide(second, bits, sign);
                     return;
                 }
-                if (sign)
+                const bool flags = flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF);
+                if (bits == 32)
                 {
-                    a.sbfx(x8, first.x(), 0, bits);
+                    if (!flags && count > 1)
+                    {
+                        a.mul(Register(args[0].reg.value), first, second);
+                        return;
+                    }
+                    if (sign)
+                        a.smull(x10, first, second);
+                    else
+                        a.umull(x10, first, second);
+                    if (flags)
+                        a.cmp(x10, w10, sign ? sxtw(0) : uxtw(0));
                 }
                 else
                 {
-                    a.ubfx(x8, first.x(), 0, bits);
+                    // The full product of two narrow operands fits in W10.
+                    if (sign)
+                    {
+                        a.sbfx(w8, first, 0, bits);
+                        a.sbfx(w9, second, 0, bits);
+                    }
+                    else
+                    {
+                        a.ubfx(w8, first, 0, bits);
+                        a.ubfx(w9, second, 0, bits);
+                    }
+                    a.mul(w10, w8, w9);
+                    if (flags)
+                        CheckNarrow(bits, sign);
                 }
-                a.mul(x10, x8, x9);
-                if (sign)
+                if (flags)
                 {
-                    a.sbfx(x11, x10, 0, bits);
+                    a.cset(w12, CondCode::kNE);
+                    if (flagsLive & ZYDIS_CPUFLAG_CF)
+                        a.bfi(Flags, w12, 0, 1);
+                    if (flagsLive & ZYDIS_CPUFLAG_OF)
+                        a.bfi(Flags, w12, 11, 1);
                 }
-                else
-                {
-                    a.ubfx(x11, x10, 0, bits);
-                }
-                a.cmp(x10, x11);
-                a.cset(w12, CondCode::kNE);
-                a.bfi(Flags, w12, 0, 1);
-                a.bfi(Flags, w12, 11, 1);
                 if (count != 1)
-                {
                     Write(args[0], w10);
+                else if (bits == 32)
+                {
+                    a.lsr(x2, x10, 32);
+                    a.mov(w0, w10);
                 }
-                else if (bits == 8)
+                else
                 {
                     a.bfi(w0, w10, 0, 16);
-                }
-                else
-                {
-                    a.bfi(w0, w10, 0, bits);
-                    a.lsr(x11, x10, bits);
-                    a.bfi(w2, w11, 0, bits);
+                    if (bits == 16)
+                    {
+                        a.lsr(w11, w10, 16);
+                        a.bfi(w2, w11, 0, 16);
+                    }
                 }
             }
 

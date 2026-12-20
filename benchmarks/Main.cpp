@@ -246,6 +246,21 @@ namespace bjit::benchmarks
             {
                 return iterations * 33;
             } },
+                { "product unsigned div", &Program::Divide, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = (ebx + ecx / edi) ^ (ecx % edi);
+            }) },
+                { "product signed div", &Program::SignedDivide, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = static_cast<std::int32_t>(0u - ecx);
+                const auto divisor = static_cast<std::int32_t>(edi);
+                ebx = (ebx + value / divisor) ^ (value % divisor);
+            }) },
+                { "product wide mul", &Program::WideMultiply, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto product = std::uint64_t(ecx) * edi;
+                ebx = (ebx + std::uint32_t(product)) ^ std::uint32_t(product >> 32);
+            }) },
                 { "live compare", &Program::LiveCompare, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto x = ecx & 255;

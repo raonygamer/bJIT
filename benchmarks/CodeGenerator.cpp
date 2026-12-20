@@ -782,6 +782,35 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::esi);
             a.add(x86::esp, 36);
         }) });
+        const auto divide = [&](guest::Address& address, bool sign)
+        {
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                a.mov(x86::eax, x86::ecx);
+                if (sign)
+                {
+                    a.neg(x86::eax);
+                    a.cdq();
+                    a.idiv(x86::edi);
+                }
+                else
+                {
+                    a.xor_(x86::edx, x86::edx);
+                    a.div(x86::edi);
+                }
+                a.add(x86::ebx, x86::eax);
+                a.xor_(x86::ebx, x86::edx);
+            }) });
+        };
+        divide(program.Divide, false);
+        divide(program.SignedDivide, true);
+        named.push_back({ &program.WideMultiply, generator.Kernel([&]
+        {
+            a.mov(x86::eax, x86::ecx);
+            a.mul(x86::edi);
+            a.add(x86::ebx, x86::eax);
+            a.xor_(x86::ebx, x86::edx);
+        }) });
         named.push_back({ &program.LiveCompare, generator.Kernel([&]
         {
             const auto equal = a.new_label();

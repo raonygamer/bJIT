@@ -103,7 +103,8 @@ namespace bjit::tests
         /// @param name The case's name, printed where it did not stop so.
         /// @param in The registers the case starts with.
         /// @param code Writes the case's instruction.
-        void ExpectFault(std::string_view name, Registers in, const std::function<void(x86::Assembler&)>& code)
+        /// @param prepare Optional dividend setup leaving the expected EAX and EDX unchanged.
+        void ExpectFault(std::string_view name, Registers in, const std::function<void(x86::Assembler&)>& code, const std::function<void(x86::Assembler&)>& prepare = {})
         {
             asmjit::CodeHolder holder;
             holder.init(asmjit::Environment(asmjit::Arch::kX86));
@@ -112,6 +113,8 @@ namespace bjit::tests
             a.mov(x86::ebx, in.EBX);
             a.mov(x86::ecx, in.ECX);
             a.mov(x86::edx, in.EDX);
+            if (prepare)
+                prepare(a);
             const std::size_t at = holder.text_section()->buffer().size();
             code(a);
             a.ret();
@@ -568,10 +571,53 @@ namespace bjit::tests
             {
                 a.div(x86::cx);
             }, { { 0x2000, 0, 0x10, 3 }, 0, 0, 0 });
+            Expect("div eax aliases divisor", { 7, 0, 0, 1 }, 0, [](A& a)
+            {
+                a.div(x86::eax);
+            }, { { 0x24924925, 0, 0, 4 }, 0, 0 });
+            Expect("idiv edx aliases divisor", { 0xFFFFFFF9, 0, 0, 0xFFFFFFFF }, 0, [](A& a)
+            {
+                a.idiv(x86::edx);
+            }, { { 7, 0, 0, 0 }, 0, 0 });
+            Expect("idiv negative byte", { 0x1234007b, 0, 0xf9, 0 }, 0, [](A& a)
+            {
+                a.idiv(x86::cl);
+            }, { { 0x123404ef, 0, 0xf9, 0 }, 0, 0 });
+            Expect("idiv negative word", { 0x1234ff85, 0, 0xfff9, 0xaaaaFFFF }, 0, [](A& a)
+            {
+                a.idiv(x86::cx);
+            }, { { 0x12340011, 0, 0xfff9, 0xaaaafffc }, 0, 0 });
             Expect("div dword [mem]", { 100, Buffer, 0, 0 }, 7, [](A& a)
             {
                 a.div(x86::dword_ptr(x86::ebx));
             }, { { 0xE, Buffer, 0, 2 }, 0, 0, 7 });
+            ExpectFault("div zero after clearing the high word", { 123, 0, 0, 0 }, [](A& a)
+            {
+                a.div(x86::ecx);
+            }, [](A& a)
+            {
+                a.xor_(x86::edx, x86::edx);
+            });
+            ExpectFault("idiv overflow after cdq", { 0x80000000, 0, 0xFFFFFFFF, 0xFFFFFFFF }, [](A& a)
+            {
+                a.idiv(x86::ecx);
+            }, [](A& a)
+            {
+                a.cdq();
+            });
+            Expect("idiv minimum by one after cdq", { 0x80000000, 0, 1, 0 }, 0, [](A& a)
+            {
+                a.cdq();
+                a.idiv(x86::ecx);
+            }, { { 0x80000000, 0, 1, 0 }, 0, 0 });
+            ExpectFault("idiv word minimum by minus one", { 0, 0, 0xffff, 0x8000 }, [](A& a)
+            {
+                a.idiv(x86::cx);
+            });
+            ExpectFault("div edx aliases high half", { 1, 0, 0, 2 }, [](A& a)
+            {
+                a.div(x86::edx);
+            });
             ExpectFault("div ecx by zero", { 1, 0, 0, 0 }, [](A& a)
             {
                 a.div(x86::ecx);
