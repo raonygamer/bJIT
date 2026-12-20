@@ -131,37 +131,43 @@ namespace bjit::translate
 
     Translator::BlockEnd Translator::Decode(guest::Address entry, std::vector<translate::DecodedInstruction>& decoded, [[maybe_unused]] bool follow) const
     {
-        decoded.clear();
+        std::uint32_t count = 0;
+        bool undecodable = false;
         guest::Address address = entry;
 #if defined(__aarch64__)
         std::uint64_t limit = std::uint64_t{ 1 } << 32;
 #endif
-        for (std::uint32_t count = 0;; count++)
+        while (count < MaxBlockInstructions)
         {
             const std::size_t readable = image.GetReadableBytes(address);
-            if (count == MaxBlockInstructions || readable == 0 || (count != 0 && bindings.Contains(address)))
+            if (readable == 0 || (count != 0 && bindings.Contains(address)))
             {
-                return { address, false };
+                break;
             }
-            translate::DecodedInstruction& instruction = decoded.emplace_back();
+            // DecodeFull initializes the instruction and all operand slots.
+            // Reuse live entries from the last block to avoid zeroing them twice.
+            auto& instruction = count < decoded.size() ? decoded[count] : decoded.emplace_back();
+            instruction.Ruled = false;
+            instruction.Rewritten = false;
             instruction.Address = address;
             instruction.Watched = watches.Contains(address);
             instruction.Hooked = instructionHooks.Contains(address);
             if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, guest::ToPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction.Instruction, instruction.Operands.data())))
             {
-                decoded.pop_back();
-                return { address, true };
+                undecodable = true;
+                break;
             }
+            ++count;
             address += instruction.Instruction.length;
 #if defined(__aarch64__)
             // Keep the common fallthrough in this block. Stop at the first join
             // or back edge so loops still pass through interruptible links.
             if (address >= limit)
-                return { address, false };
-            if (follow && count && instruction.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
+                break;
+            if (follow && count > 1 && instruction.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
             {
                 const auto& target = instruction.Operands[0];
-                if (target.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && target.imm.is_relative && target.imm.value.s > 0 && aarch64::BranchSource(decoded))
+                if (target.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && target.imm.is_relative && target.imm.value.s > 0 && aarch64::BranchSource(std::span(decoded).first(count)))
                 {
                     limit = std::min(limit, std::uint64_t(address) + target.imm.value.s);
                     continue;
@@ -171,9 +177,11 @@ namespace bjit::translate
             // A call's return lands back in the block, see BlockBuilder::Call.
             if (EndsBlock(instruction.Instruction) && instruction.Instruction.meta.category != ZYDIS_CATEGORY_CALL)
             {
-                return { address, false };
+                break;
             }
         }
+        decoded.resize(count);
+        return { address, undecodable };
     }
 
     void Translator::DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::span<const translate::DecodedInstruction> beforeT1, std::uintptr_t codeStart, std::size_t codeSize) const
