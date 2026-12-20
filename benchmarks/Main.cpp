@@ -180,6 +180,11 @@ namespace bjit::benchmarks
                 if (std::uint8_t(ecx) >= 3 && std::int8_t(ecx) >= -4 && std::uint8_t(ecx >> 8) != 3)
                     ebx += ecx;
             }) },
+                { "stack pairs", &Program::StackPairs, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t& esi, std::uint32_t ecx)
+            {
+                std::swap(edi, esi);
+                ebx += ecx + esi;
+            }) },
                 { "byte flags", &Program::ByteFlags, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 0xffff0000u) | 0x100;
@@ -359,6 +364,7 @@ namespace bjit::benchmarks
                 std::println(stderr, "cannot load the image: {}", loaded.error().Message);
                 return 1;
             }
+            std::println("guest addressing: {}", guest::GetAddressing() == guest::Addressing::Based ? "based" : "identity");
             AddHooks(machine, program);
             if (!options.Dump.empty())
             {
