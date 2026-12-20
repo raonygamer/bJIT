@@ -672,6 +672,20 @@ namespace bjit::translate
                 Mark(op, w(address.has_index() ? address.index_id() : address.base_id()));
             }
 
+            /// @param offset A guest address, possibly relocated in the upper word.
+            void MarkPage(Gp offset)
+            {
+                if (based)
+                {
+                    a.lsr(w14, offset, guest::WriteMarks::PageShift);
+                    a.add(x14, Pages, x14);
+                }
+                else
+                    a.add(x14, Pages, offset.x(), lsr(guest::WriteMarks::PageShift));
+                // The typed AsmJit stlrb overload selects STLLRB (Armv8.1).
+                a.emit(Inst::kIdStlrb, Written, ptr(x14));
+            }
+
             /// Marks both ends of a write using release stores.
             /// @param op Original memory operand.
             /// @param offset Guest offset, possibly still in its guest register.
@@ -689,24 +703,12 @@ namespace bjit::translate
                     offset = w13;
                     bytes = marks.Size;
                 }
-                const auto page = [&]
-                {
-                    if (based)
-                    {
-                        a.lsr(w14, offset, guest::WriteMarks::PageShift);
-                        a.add(x14, Pages, x14);
-                    }
-                    else
-                        a.add(x14, Pages, offset.x(), lsr(guest::WriteMarks::PageShift));
-                    // The typed AsmJit stlrb overload selects STLLRB (Armv8.1).
-                    a.emit(Inst::kIdStlrb, Written, ptr(x14));
-                };
-                page();
+                MarkPage(offset);
                 if (bytes > 1 && !(marks.Mark == WritePlan::Kind::Own && decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS))
                 {
                     a.add(w13, offset, bytes - 1);
                     offset = w13;
-                    page();
+                    MarkPage(offset);
                 }
                 Span(start, CodePart::WriteMarks);
             }
@@ -1822,6 +1824,54 @@ namespace bjit::translate
                 }
             }
 
+            /// Transfer complete vectors of a forward REP MOVS or STOS. Never
+            /// speculate across a page boundary or an overlapping source.
+            /// @param copy Read ESI for MOVS, otherwise broadcast EAX.
+            /// @param bits Width of one guest element.
+            /// @param done Continuation when no scalar tail remains.
+            void VectorString(bool copy, unsigned bits, Label done)
+            {
+                constexpr unsigned pageMask = (1u << guest::WriteMarks::PageShift) - 1;
+                const auto loop = a.new_label();
+                const auto scalar = a.new_label();
+                const unsigned batch = 128 / bits;
+                a.tbnz(Flags, 10, scalar);
+                a.cmp(w1, batch);
+                a.b_lo(scalar);
+                if (copy)
+                {
+                    // Check within-page distance so mirrored pages also work.
+                    // The same offset is safe, offsets 1 through 15 are not.
+                    a.sub(w12, w7, w6);
+                    a.sub(w12, w12, 1);
+                    a.and_(w12, w12, pageMask);
+                    a.cmp(w12, 15);
+                    a.b_lo(scalar);
+                }
+                else
+                    a.dup(bits == 8 ? v28.b16() : (bits == 16 ? v28.h8() : v28.s4()), w0);
+                a.bind(loop);
+                if (copy)
+                    a.orr(w12, w6, w7);
+                a.and_(w12, copy ? w12 : w7, pageMask);
+                a.cmp(w12, pageMask - 15);
+                a.b_hi(scalar);
+                if (copy)
+                    a.ldr(q28, ptr(Base, x6));
+                a.str(q28, ptr(Base, x7));
+                const auto start = Position();
+                MarkPage(w7);
+                Span(start, CodePart::WriteMarks);
+                if (copy)
+                    a.add(w6, w6, 16);
+                a.add(w7, w7, 16);
+                a.sub(w1, w1, batch);
+                a.cmp(w1, batch);
+                a.b_hs(loop);
+                a.cbz(w1, done);
+                a.bind(scalar);
+            }
+
             /// @param ins String operation including any repeat prefix.
             void String(const DecodedInstruction& ins)
             {
@@ -1839,6 +1889,8 @@ namespace bjit::translate
                 if (rep)
                 {
                     a.cbz(w1, done);
+                    if (block.T2 && !block.Debug && inst.address_width == 32 && (copy || store))
+                        VectorString(copy, bits, done);
                 }
                 a.tst(Flags, 0x400);
                 a.mov(w15, bits / 8);
