@@ -39,6 +39,7 @@ namespace bjit::benchmarks
         guest::Address JoinSelect = 0;       ///< Select a new accumulator across two short forward branches.
         guest::Address GuardLoad = 0;        ///< Read a field only when its condition holds.
         guest::Address GuardStore = 0;       ///< Update a floating upper bound with a guarded store.
+        guest::Address UnsignedFloat = 0;    ///< Convert unsigned words with a conditional floating addition.
         guest::Address GlobalCounter = 0;    ///< Increment and reload a 16-bit global.
         guest::Address FieldOffsets = 0;     ///< A chain of LEAs with large signed displacements.
         guest::Address TableOffsets = 0;     ///< Indexed loads from a constant table.

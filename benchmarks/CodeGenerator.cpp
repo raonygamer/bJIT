@@ -660,6 +660,22 @@ namespace bjit::benchmarks
             a.bind(skip);
             a.add(x86::ebx, x86::dword_ptr(x86::edx));
         }) });
+        named.push_back({ &program.UnsignedFloat, generator.Kernel([&]
+        {
+            const Label done = a.new_label();
+            a.push(0x4f800000);
+            a.imul(x86::edx, x86::ecx, 0x45d9f3b);
+            a.test(x86::edx, x86::edx);
+            a.push(x86::edx);
+            a.fild(x86::dword_ptr(x86::esp));
+            a.jge(done);
+            a.fadd(x86::dword_ptr(x86::esp, 4));
+            a.bind(done);
+            a.fstp(x86::dword_ptr(x86::esp));
+            a.pop(x86::edx);
+            a.pop(x86::eax);
+            a.add(x86::ebx, x86::edx);
+        }) });
         named.push_back({ &program.GlobalCounter, generator.Kernel([&]
         {
             const auto counter = x86::word_ptr(MicroData + HalfBytes - 32);

@@ -28,6 +28,17 @@ namespace bjit::translate::aarch64
         }
     }
 
+    /// @param jump Sign check for an unsigned conversion.
+    /// @param add A non-popping correction that leaves the FP mapping unchanged.
+    /// @return Whether the branch skips exactly this memory FADD.
+    inline bool SkipsFloatAdd(const DecodedInstruction& jump, const DecodedInstruction& add)
+    {
+        return jump.Instruction.mnemonic == ZYDIS_MNEMONIC_JNL && add.Instruction.mnemonic == ZYDIS_MNEMONIC_FADD &&
+               add.Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY && !jump.IsBarrier() && !jump.Ruled &&
+               !add.IsBarrier() && !add.Ruled && !add.Rewritten && jump.GetNextAddress() == add.Address &&
+               jump.Operands[0].imm.value.s == add.Instruction.length;
+    }
+
     /// @param jump Conditional branch immediately preceding the move.
     /// @param move Candidate for a select or a guarded memory access.
     /// @return Whether the two paths rejoin after a single word assignment.
@@ -63,6 +74,7 @@ namespace bjit::translate::aarch64
     {
         const auto& instruction = prefix.back().Instruction;
         const auto jump = instruction.mnemonic;
+        bool conversion = false;
         for (auto i = prefix.size() - 1; i-- > 0;)
         {
             const auto& ins = prefix[i];
@@ -70,7 +82,17 @@ namespace bjit::translate::aarch64
                 continue;
             if (ins.Ruled || ins.IsBarrier())
                 break;
-            switch (ins.Instruction.mnemonic)
+            // The sign test can precede the conversion and independent
+            // integer loads. Only rely on the TEST result across this gap.
+            const auto op = ins.Instruction.mnemonic;
+            if (jump == ZYDIS_MNEMONIC_JNL && (op == ZYDIS_MNEMONIC_FILD || op == ZYDIS_MNEMONIC_MOVZX || op == ZYDIS_MNEMONIC_MOVSX))
+            {
+                conversion = true;
+                continue;
+            }
+            if (conversion && op != ZYDIS_MNEMONIC_TEST)
+                return std::nullopt;
+            switch (op)
             {
             case ZYDIS_MNEMONIC_COMISS:
             case ZYDIS_MNEMONIC_UCOMISS:

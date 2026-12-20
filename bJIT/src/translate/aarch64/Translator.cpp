@@ -208,6 +208,7 @@ namespace bjit::translate
             std::optional<CondCode> Select;         ///< Subtraction feeding a conditional operation.
             std::optional<LoopBranch> Loop;         ///< Condition on the block's own back edge.
             std::optional<std::uint8_t> CopySource; ///< Register feeding a folded MOV and operation.
+            bool SignCorrection : 1;                ///< A nonnegative input skips a floating addition.
             bool MultiplyAdd : 1;                   ///< IMUL and ADD share a single MADD.
             bool TestStatus : 1;                    ///< Forward C0, C2 and C3 to TEST AH.
             bool FloatAH : 1;                       ///< Direct LAHF from FCMP.
@@ -572,6 +573,7 @@ namespace bjit::translate
                 copySource = live.CopySource;
                 floatAH = live.FloatAH;
                 testStatus = live.TestStatus;
+                signCorrection = live.SignCorrection;
                 multiplyAdd = live.MultiplyAdd;
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
@@ -713,6 +715,7 @@ namespace bjit::translate
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<LoopBranch> loopBranch;        ///< Native back edge.
             std::optional<std::uint8_t> copySource;      ///< Original source of a register copy.
+            bool signCorrection = false;                 ///< Branch and FADD share the current FP allocation.
             bool multiplyAdd = false;                    ///< Emit the combined result at the multiply.
             bool testStatus = false;                     ///< An x87 status test consumes the comparison bits directly.
             bool floatAH = false;                        ///< FCMP provides the value of AH.
@@ -1541,12 +1544,14 @@ namespace bjit::translate
             /// @param args Decoded operands.
             void Branch(ZydisMnemonic op, const ZydisDecodedOperand* args)
             {
+                // An internal join keeps the same register assignment on
+                // both paths. There is no block boundary to normalize.
+                if (signCorrection || (selection && !directBranch))
+                    return;
                 Flush();
                 const auto& ins = decoded[index];
                 const auto next = ins.GetNextAddress();
                 const auto taken = next + std::uint32_t(args[0].imm.value.s);
-                if (selection && !directBranch)
-                    return; // The assignment consumes this condition at the join.
                 if (loopBranch)
                 {
                     const auto& previous = decoded[loopBranch->Source];
@@ -3410,6 +3415,17 @@ namespace bjit::translate
             const auto* args = ins.Operands.data();
             const auto& dst = args[0];
             const auto& src = args[1];
+            if (signCorrection && op == ZYDIS_MNEMONIC_FADD)
+            {
+                // Preserve the original memory access and precision only
+                // on the negative path, even if the addend is patched.
+                const auto join = a.new_label();
+                a.tbz(comparison, 31, join);
+                Floating();
+                a.bind(join);
+                globalAddress.reset();
+                return;
+            }
             if (selection && (op == ZYDIS_MNEMONIC_MOV || op == ZYDIS_MNEMONIC_MOVSS))
             {
                 ConditionalAssignment();
@@ -4227,6 +4243,20 @@ namespace bjit::translate
                     {
                         const auto& producer = block[*source];
                         const auto op = producer.Instruction.mnemonic;
+                        if (options.T2 && op == ZYDIS_MNEMONIC_TEST && i + 1 < block.size() &&
+                            aarch64::SkipsFloatAdd(ins, block[i + 1]))
+                        {
+                            const auto& lhs = producer.Operands[0];
+                            const auto& rhs = producer.Operands[1];
+                            if (lhs.type == ZYDIS_OPERAND_TYPE_REGISTER && rhs.type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                                lhs.reg.value == rhs.reg.value && lhs.size == 32)
+                            {
+                                after[*source].SaveResult = SaveComparison(block.subspan(*source, i - *source));
+                                after[i].SignCorrection = after[i + 1].SignCorrection = true;
+                                after[i].Live = live;
+                                continue;
+                            }
+                        }
                         if (options.T2 && i + 1 < block.size() && marks[i + 1].Mark == WritePlan::Kind::Own && aarch64::SkipsAssignment(ins, block[i + 1]))
                         {
                             if (const auto keep = KeepCondition(producer, instruction, live))

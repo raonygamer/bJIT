@@ -1270,6 +1270,30 @@ namespace bjit::tests
             }, { Bits(-4.0f) });
         });
 
+        const TestCase X87SignCorrection("A conditional add keeps the signed input, flags and older floating values", []
+        {
+            for (const auto input : { 3u, 0xfffffffdu })
+            {
+                Expect("conditional floating add", { input, Bits(0.5f) }, [](A& a)
+                {
+                    const auto done = a.new_label();
+                    a.fld1();
+                    a.mov(x86::eax, In(0));
+                    a.test(x86::eax, x86::eax);
+                    a.push(x86::eax);
+                    a.fild(x86::dword_ptr(x86::esp));
+                    a.movzx(x86::eax, x86::al);
+                    a.jge(done);
+                    a.fadd(In(1));
+                    a.bind(done);
+                    a.faddp(x86::st1);
+                    a.fstp(Out(0, 8));
+                    a.sets(Out(2, 1));
+                    a.pop(x86::eax);
+                }, Join({ Bits(input == 3 ? 4.0 : -1.5), { input >> 31 } }));
+            }
+        });
+
         const TestCase X87StackIntegers("x87 integer loads convert the signed value of the exact stack slot", []
         {
             Expect("push and spill before fild", { 0x80000001, 0x7FFFFFFF }, [](A& a)

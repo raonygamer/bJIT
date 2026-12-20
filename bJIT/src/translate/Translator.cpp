@@ -168,7 +168,7 @@ namespace bjit::translate
             {
                 // A conditional assignment can continue straight through
                 // the join. Never cross an earlier outstanding target.
-                if (!firstBranch || !aarch64::SkipsAssignment(decoded[count - 2], instruction))
+                if (!firstBranch || (!aarch64::SkipsAssignment(decoded[count - 2], instruction) && !aarch64::SkipsFloatAdd(decoded[count - 2], instruction)))
                     break;
                 limit = unlimited;
             }
