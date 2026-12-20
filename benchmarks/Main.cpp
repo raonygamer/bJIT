@@ -224,6 +224,12 @@ namespace bjit::benchmarks
             {
                 return iterations * 10;
             } },
+                { "byte compare", &Program::ByteCompare, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += (ecx & 15) < 5 ? 16 : 0;
+                ebx += (ebx & 15) < ((ecx >> 8) & 15) ? 16 : 0;
+                ebx ^= ecx;
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;

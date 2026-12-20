@@ -1801,7 +1801,14 @@ namespace bjit::translate
                 {
                     // AF is bit four of left XOR right XOR result. Keep
                     // the first XOR and finish it only at a flag observer.
-                    if (auxiliary)
+                    if (auxiliary && shift && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                    {
+                        if (constant & 16)
+                            a.mvn(Auxiliary, left, lsr(shift));
+                        else
+                            a.lsr(Auxiliary, left, shift);
+                    }
+                    else if (auxiliary && !shift)
                     {
                         if (!immediate)
                             a.eor(Auxiliary, left, right, transform...);
@@ -1809,8 +1816,6 @@ namespace bjit::translate
                             a.mvn(Auxiliary, left);
                         else
                             a.mov(Auxiliary, left);
-                        if (shift)
-                            a.lsr(Auxiliary, Auxiliary, shift);
                     }
                     if (state == ComparisonState::Flags)
                         return;
@@ -1839,6 +1844,10 @@ namespace bjit::translate
                     const bool low = src.type == ZYDIS_OPERAND_TYPE_REGISTER && !ShiftOf(src.reg.value);
                     const auto right = low ? Register(src.reg.value) : resume ? w9
                                                                               : Read(src, w9);
+                    // AF needs the opposite alignment. Fold that shift
+                    // into EOR while the right operand is still unshifted.
+                    if (auxiliary)
+                        a.eor(Auxiliary, right, left, lsr(shift));
                     emit(right, lsl(shift));
                 }
                 else
@@ -3604,7 +3613,7 @@ namespace bjit::translate
                     a.bfi(w0, Auxiliary, 8, 8);
                     return;
                 }
-                PackResult(a);
+                PackResult(a, true);
                 a.bfi(w0, Flags, 8, 8);
                 return;
             case ZYDIS_MNEMONIC_SAHF:

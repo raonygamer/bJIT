@@ -81,11 +81,15 @@ namespace bjit::translate::aarch64
 
     /// Packs the arithmetic result flags only at an EFLAGS observer.
     /// @param a Destination assembler. W12 and NZCV are scratch.
-    inline void PackResult(Assembler& a)
+    /// @param lowByte LAHF observes only the low byte, leaving overflow in CV.
+    inline void PackResult(Assembler& a, bool lowByte = false)
     {
         a.bfxil(Flags, CV, CarryBit, 1);
-        a.lsr(w12, CV, OverflowBit);
-        a.bfi(Flags, w12, 11, 1);
+        if (!lowByte)
+        {
+            a.lsr(w12, CV, OverflowBit);
+            a.bfi(Flags, w12, 11, 1);
+        }
         ReadAuxiliary(a, w12);
         a.lsr(w12, w12, 4);
         a.bfi(Flags, w12, 4, 1);

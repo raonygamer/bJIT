@@ -422,6 +422,12 @@ namespace bjit::tests
 
         const TestCase CompareCarry("Comparisons carry the low nibble borrow through LAHF and PUSHFD", []
         {
+            Expect("LAHF keeps signed overflow for SETO", { 0x80, 1, 0, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::al, x86::bl);
+                a.lahf();
+                a.seto(x86::cl);
+            }, { { 0x1280, 1, 1, 0 }, 0x810, AllFlags | 16 });
             for (const auto delta : { 1, 17, -1, -17 })
             {
                 for (const auto value : { 0x20u, 0x21u, 0x2eu, 0x2fu })

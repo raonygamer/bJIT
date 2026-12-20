@@ -33,6 +33,7 @@ namespace bjit::benchmarks
         guest::Address ByteCounter = 0;      ///< Increment a low byte and read its overflow.
         guest::Address EqualBytes = 0;       ///< REPE through the entire nine-byte key.
         guest::Address DifferentBytes = 0;   ///< REPE with a mismatch on the first byte.
+        guest::Address ByteCompare = 0;      ///< Compare byte fields and read both low-nibble borrows.
         guest::Address GlobalCounter = 0;    ///< Increment and reload a 16-bit global.
         guest::Address FieldOffsets = 0;     ///< A chain of LEAs with large signed displacements.
         guest::Address TableOffsets = 0;     ///< Indexed loads from a constant table.

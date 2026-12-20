@@ -574,6 +574,20 @@ namespace bjit::benchmarks
             a.xor_(x86::ebx, x86::eax);
             a.add(x86::ebx, x86::ecx);
         }) });
+        named.push_back({ &program.ByteCompare, generator.Kernel([&]
+        {
+            a.cmp(x86::cl, 0x15);
+            a.lahf();
+            a.movzx(x86::edx, x86::ah);
+            a.and_(x86::edx, 16);
+            a.add(x86::ebx, x86::edx);
+            a.cmp(x86::bl, x86::ch);
+            a.lahf();
+            a.movzx(x86::edx, x86::ah);
+            a.and_(x86::edx, 16);
+            a.add(x86::ebx, x86::edx);
+            a.xor_(x86::ebx, x86::ecx);
+        }) });
         named.push_back({ &program.GlobalCounter, generator.Kernel([&]
         {
             const auto counter = x86::word_ptr(MicroData + HalfBytes - 32);
