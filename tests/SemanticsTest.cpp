@@ -184,6 +184,19 @@ namespace bjit::tests
             {
                 a.sub(x86::ah, x86::ch);
             }, { { 0xF000, 0, 0x2000, 0 }, 0x85, AllFlags, 0 });
+            Expect("cmp with negative immediate", { 0x7FFFFFFF, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::eax, -1);
+            }, { { 0x7FFFFFFF, 0, 0, 0 }, 0x885, AllFlags | 0x10, 0 });
+            Expect("negative add carries out of the low nibble", { 1, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.add(x86::eax, -1);
+            }, { { 0, 0, 0, 0 }, 0x55, AllFlags | 0x10, 0 });
+            Expect("byte compare against zero clears carry", { 0x8100, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.cmp(x86::ah, 0);
+            }, { { 0x8100, 0, 0, 0 }, 0x84, AllFlags | 0x10, 0 });
             Expect("cmp eax, ecx", { 3, 0, 3, 0 }, 0, [](A& a)
             {
                 a.cmp(x86::eax, x86::ecx);

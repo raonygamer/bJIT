@@ -90,7 +90,7 @@ namespace bjit::execute
         a.mov(Context, x0);
         a.mov(Base, guestBase);
         a.mov(Pages, reinterpret_cast<std::uintptr_t>(guest::WriteMarks::Marks.Pages));
-        a.mov(Written, guest::WriteMarks::Written);
+        a.mov(Written.x(), (std::uint64_t(LogicFlags) << 32) | guest::WriteMarks::Written);
         a.mrs(HostControl, Predicate::SysReg::kFPCR);
         a.mrs(HostStatus, Predicate::SysReg::kFPSR);
         a.mov(x16, sp);

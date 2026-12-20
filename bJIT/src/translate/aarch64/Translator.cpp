@@ -985,6 +985,13 @@ namespace bjit::translate
                 JumpTo(next);
             }
 
+            /// Clears carry, auxiliary carry and overflow in one shifted-register instruction.
+            void ClearLogicFlags()
+            {
+                if (flagsLive & LogicFlags)
+                    a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+            }
+
             /// Performs full-width arithmetic directly in the destination. No part of
             /// NZCV remains live across an instruction or an observer.
             /// @param op Arithmetic operation.
@@ -1002,7 +1009,10 @@ namespace bjit::translate
                 const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
                 const bool update = carry || overflow;
                 const std::uint32_t constant = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) : 1;
-                const bool immediate = unary || (!negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && arm::Utils::is_add_sub_imm(constant));
+                // Adding the negated immediate produces the same result, NZV
+                // and unsigned carry as subtraction for an encodable magnitude.
+                const bool reverse = !negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && constant > 0x80000000u && arm::Utils::is_add_sub_imm(0u - constant);
+                const bool immediate = unary || reverse || (!negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && arm::Utils::is_add_sub_imm(constant));
                 const bool aligned = immediate && (constant & 15) == 0;
                 const auto emit = [&](auto right)
                 {
@@ -1016,7 +1026,7 @@ namespace bjit::translate
                         else
                             a.mov(w11, left);
                     }
-                    if (subtract)
+                    if (subtract != reverse)
                     {
                         if (update)
                             a.subs(result, left, right);
@@ -1029,7 +1039,7 @@ namespace bjit::translate
                         a.add(result, left, right);
                 };
                 if (immediate)
-                    emit(constant);
+                    emit(reverse ? 0u - constant : constant);
                 else if (negate)
                     emit(result);
                 else
@@ -1063,6 +1073,13 @@ namespace bjit::translate
                 const auto& src = args[1];
                 const unsigned bits = dst.size;
                 const bool mem = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
+                if (op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
+                {
+                    const auto value = Read(dst, w8);
+                    ClearLogicFlags();
+                    ResultFlags(value, bits);
+                    return;
+                }
                 if (bits == 32 && (op == ZYDIS_MNEMONIC_CMP || (!mem && (op == ZYDIS_MNEMONIC_ADD || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_NEG))))
                 {
                     WordArithmetic(op, dst, src);
@@ -1178,17 +1195,7 @@ namespace bjit::translate
                         emit(logicalMask);
                     else if (!selfTest)
                         emit(right);
-                    constexpr unsigned Cleared = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_OF;
-                    if ((flagsLive & Cleared) == Cleared)
-                    {
-                        a.mov(w12, Cleared);
-                        a.bic(Flags, Flags, w12);
-                    }
-                    else
-                    {
-                        for (unsigned clear = flagsLive & Cleared; clear; clear &= clear - 1)
-                            a.bfc(Flags, std::countr_zero(clear), 1);
-                    }
+                    ClearLogicFlags();
                     ResultFlags(result, bits);
                     if (test || result.id() != w10.id())
                         return;
@@ -2215,13 +2222,14 @@ namespace bjit::translate
         /// @param status True for C0/C3/C2 instead of EFLAGS.
         void CompareFlags(Assembler& a, bool status)
         {
-            a.cset(w8, CondCode::kVS);
-            a.cset(w9, CondCode::kLO);
-            a.cset(w10, CondCode::kEQ);
-            a.orr(w9, w9, w8);
-            a.orr(w10, w10, w8);
+            // FCMP sets N for less and V for unordered, never both. The
+            // signed LT condition therefore gives the guest carry directly.
+            a.cset(w9, CondCode::kLT);
             if (status)
             {
+                a.cset(w8, CondCode::kVS);
+                a.cset(w10, CondCode::kEQ);
+                a.orr(w10, w10, w8);
                 a.bfi(Status, w9, 8, 1);
                 a.bfi(Status, w8, 10, 1);
                 a.bfi(Status, w10, 14, 1);
@@ -2229,12 +2237,12 @@ namespace bjit::translate
             }
             else
             {
-                a.bfi(Flags, w9, 0, 1);
-                a.eor(w8, w8, 1);
-                a.eor(w10, w10, 1);
+                // Only ordered, unequal comparisons have a nonzero low word.
+                a.cset(w8, CondCode::kVC);
+                a.csel(w10, wzr, w8, CondCode::kEQ);
                 a.orr(FlagResult.x(), x10, x8, lsl(32));
-                a.bfc(Flags, 4, 1);
-                a.bfc(Flags, 11, 1);
+                a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                a.orr(Flags, Flags, w9);
             }
         }
 

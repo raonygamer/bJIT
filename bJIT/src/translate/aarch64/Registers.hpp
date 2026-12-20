@@ -3,6 +3,7 @@
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
 
+#include <Zydis/Zydis.h>
 #include <asmjit/a64.h>
 
 /// The A64 register convention shared by the stubs and the translator.
@@ -14,7 +15,7 @@ namespace bjit::translate::aarch64
     constexpr Gp Base = x20;        ///< Four-gigabyte aligned guest base, zero for identity.
     constexpr Gp Flags = w21;       ///< i386 EFLAGS except ZF, SF and PF, independent of NZCV.
     constexpr Gp Pages = x22;       ///< Write mark map.
-    constexpr Gp Written = w23;     ///< Value with which to mark a page.
+    constexpr Gp Written = w23;     ///< Page mark in W23 and the logical flag mask above it.
     constexpr Gp HostControl = x24; ///< FPCR on entry, preserved through nested calls.
     constexpr Gp Status = w25;      ///< Guest-visible x87 comparison flags and TOP bits.
     constexpr Gp Control = w26;     ///< Guest precision and rounding control.
@@ -22,6 +23,10 @@ namespace bjit::translate::aarch64
     constexpr Gp FlagResult = w28;  ///< Low word for CBZ, high word for sign and byte parity.
     constexpr Gp Target = w17;      ///< Guest destination of a return or indirect transfer.
     constexpr Gp ESP = w4;          ///< Guest stack offset. SP always belongs to the host.
+
+    /// TEST and logical operations clear these together. Keeping the mask above
+    /// Written leaves its low word available as the constant one.
+    constexpr unsigned LogicFlags = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_OF;
 
     /// @param offset Byte offset in the current thread.
     /// @return A directly addressable field.
