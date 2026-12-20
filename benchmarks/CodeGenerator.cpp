@@ -1044,6 +1044,18 @@ namespace bjit::benchmarks
             a.add(x86::esp, 4);
             a.add(x86::ebx, x86::eax);
         }) });
+        named.push_back({ &program.CallGuard, generator.Kernel([&]
+        {
+            const Label skip = a.new_label();
+            a.mov(x86::eax, x86::ecx);
+            a.and_(x86::eax, 7);
+            a.call(doubled);
+            a.test(x86::eax, x86::eax);
+            a.jz(skip);
+            a.call(addOne);
+            a.bind(skip);
+            a.add(x86::ebx, x86::eax);
+        }) });
         std::vector<Label> smalls;
         for (std::int32_t index = 0; index < 16; index++)
         {

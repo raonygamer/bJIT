@@ -215,7 +215,7 @@ namespace bjit::translate
             bool BitBranch : 1;                     ///< A single tested bit feeds TBZ or TBNZ.
             ByteAction Scan : 2;                    ///< MOV in a vectorized byte loop.
             bool SaveResult : 1;                    ///< Keep a comparison across intervening instructions.
-            bool AnotherCall : 1;                   ///< Another call follows without an intervening exit.
+            bool AnotherCall : 1;                   ///< The fallthrough reaches another call with the same stacked link.
             unsigned Live;                          ///< Output flags needed in guest registers.
             std::optional<CondCode> Native;         ///< NZCV is still valid after packing live guest flags.
             std::optional<CondCode> Branch;         ///< A jump using the preceding comparison directly.
@@ -1558,6 +1558,10 @@ namespace bjit::translate
                         a.tbz(value, bit, fall);
                     }
                 }
+                // The fallthrough keeps the caller link stacked for its
+                // next call. Only the taken edge leaves this sequence.
+                if (savedLink)
+                    a.ldr(x30, ptr_post(sp, 16));
                 JumpTo(taken);
                 a.bind(fall);
                 if (index + 1 < decoded.size())
@@ -3872,12 +3876,13 @@ namespace bjit::translate
                 }
                 if (debug || ins.Ruled || EndsBlock(instruction))
                 {
-                    // Every possible exit must recover X30 first. Between two
-                    // calls the native stack stays untouched by guest arithmetic.
+                    // Inline exits can restore the link on the taken edge.
+                    // Shared out-of-line exits require it already restored.
                     const bool call = options.T2 && !debug && !ins.Ruled && category == ZYDIS_CATEGORY_CALL &&
                                       instruction.meta.branch_type != ZYDIS_BRANCH_TYPE_FAR;
                     after[i].AnotherCall = call && nextCall;
-                    nextCall = call;
+                    if (category != ZYDIS_CATEGORY_COND_BR || after[i].Branch)
+                        nextCall = call;
                     live = ArithmeticFlags;
                 }
                 after[i].Live = live;

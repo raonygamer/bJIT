@@ -365,6 +365,11 @@ namespace bjit::benchmarks
             {
                 ebx += ecx + 2;
             }) },
+                { "call guard", &Program::CallGuard, n(40e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                if (ecx & 7)
+                    ebx += (ecx & 7) + 1;
+            }) },
                 { "call indirect", &Program::CallIndirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += ebx + (ecx & 15) * 3 + 1;

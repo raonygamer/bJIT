@@ -296,6 +296,32 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 2);
         });
 
+        const TestCase GuardedCalls("Both paths between calls return to the outer caller", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x31, 0xC0,                   // xor eax, eax
+                0x31, 0xDB,                   // xor ebx, ebx
+                0xB9, 0x20, 0x00, 0x00, 0x00, // mov ecx, 32
+                0xE8, 0x05, 0x00, 0x00, 0x00, // again: call wrapper
+                0x43,                         // inc ebx
+                0x49,                         // dec ecx
+                0x75, 0xF7,                   // jnz again
+                0xC3,                         // ret
+                0xE8, 0x08, 0x00, 0x00, 0x00, // wrapper: call check
+                0x74, 0x05,                   // jz done
+                0xE8, 0x05, 0x00, 0x00, 0x00, // call bump
+                0xC3,                         // done: ret
+                0xF6, 0xC1, 0x01,             // check: test cl, 1
+                0xC3,                         // ret
+                0x40,                         // bump: inc eax
+                0xC3,                         // ret
+            };
+            const auto stop = Run(Code);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Registers.EAX == 16);
+            BJIT_CHECK(stop && stop->Registers.EBX == 32);
+        });
+
         const TestCase RedirectedSeries("Changing the first return skips a call and preserves the outer caller", []
         {
             constexpr std::uint8_t Code[] = {
