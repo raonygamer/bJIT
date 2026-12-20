@@ -156,6 +156,11 @@ namespace bjit::benchmarks
                 const auto value = ecx & 127;
                 ebx += std::min(value, 63u) + (value < 63);
             }) },
+                { "borrow mask", &Program::Mask, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                if (ecx & 7)
+                    ebx += ecx;
+            }) },
                 { "call direct", &Program::CallDirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
                 ebx += ebx;

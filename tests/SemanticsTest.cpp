@@ -703,6 +703,34 @@ namespace bjit::tests
             }, { { 0x103, 1, 0, 0x101 }, 0x04, AllFlags });
         });
 
+        const TestCase BorrowMask("Self-subtraction broadcasts borrow and preserves mask flags and partial registers", []
+        {
+            const auto choose = [](A& a)
+            {
+                a.neg(x86::eax);
+                a.sbb(x86::eax, x86::eax);
+                a.and_(x86::eax, x86::ebx);
+            };
+            Expect("nonzero mask", { 0x80000000, 0x80000003, 0, 0 }, 0, choose, { { 0x80000003, 0x80000003, 0, 0 }, 0x84, AllFlags });
+            Expect("zero mask", { 0, 5, 0, 0 }, 0, choose, { { 0, 5, 0, 0 }, 0x44, AllFlags });
+            Expect("high byte and borrow", { 0x12345678, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.sbb(x86::ah, x86::ah);
+            }, { { 0x1234ff78, 0, 0, 0 }, 0x95, AllFlags | 0x10 });
+            Expect("borrow clear", { 1, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.clc();
+                a.sbb(x86::eax, x86::eax);
+            }, { { 0, 0, 0, 0 }, 0x44, AllFlags | 0x10 });
+            Expect("partial mask", { 0x12345678, 3, 0, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::ebx, 4);
+                a.sbb(x86::al, x86::al);
+                a.test(x86::eax, x86::eax);
+            }, { { 0x123456ff, 3, 0, 0 }, 4, AllFlags });
+        });
+
         const TestCase NativeSelections("Comparisons feed SETcc and CMOVcc without losing observable flags", []
         {
             Expect("stack minimum", { 7, 3, 0, 0 }, 0, [](A& a)

@@ -182,7 +182,7 @@ namespace bjit::translate
         /// How a guest instruction makes its flags available.
         struct FlagPlan
         {
-            std::optional<CondCode> Select; ///< CMP directly feeding a CMOV or SETcc.
+            std::optional<CondCode> Select; ///< Subtraction feeding a conditional operation.
             std::optional<CondCode> Loop;   ///< Condition on the block's own back edge.
             bool SaveResult;                ///< Keep a comparison across intervening instructions.
             unsigned Live;                  ///< Output flags needed in guest registers.
@@ -527,6 +527,7 @@ namespace bjit::translate
             StackForwarding::Action rewrite;             ///< T2 plan.
             std::optional<CondCode> directBranch;        ///< Branch before packing flags.
             Label startLabel;                            ///< Direct entry for a linked loop.
+            bool pendingMask = false;                    ///< A following AND consumes the subtraction condition.
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<CondCode> loopCondition;       ///< Native back edge.
@@ -1286,6 +1287,42 @@ namespace bjit::translate
                 ResultFlags(result, 32);
             }
 
+            /// SBB of a register with itself produces either zero or all ones.
+            /// @param dst The register receiving the mask.
+            void BorrowMask(const ZydisDecodedOperand& dst)
+            {
+                const auto result = dst.size == 32 ? Register(dst.reg.value) : w10;
+                if (selection)
+                {
+                    // A mask immediately applied to a register is a select.
+                    if (dst.size == 32 && index + 1 < decoded.size())
+                    {
+                        const auto& next = decoded[index + 1];
+                        const auto& left = next.Operands[0];
+                        const auto& right = next.Operands[1];
+                        if (!next.IsBarrier() && !next.Ruled && next.Instruction.mnemonic == ZYDIS_MNEMONIC_AND &&
+                            left.type == ZYDIS_OPERAND_TYPE_REGISTER && left.reg.value == dst.reg.value &&
+                            right.type == ZYDIS_OPERAND_TYPE_REGISTER && right.reg.value != dst.reg.value)
+                        {
+                            pendingMask = true;
+                            return;
+                        }
+                    }
+                    a.csetm(result, *selection);
+                }
+                else
+                {
+                    // CF is unchanged. AF is the same borrow out of bit 3.
+                    a.sbfx(result, Flags, 0, 1);
+                    if (flagsLive & ZYDIS_CPUFLAG_AF)
+                        a.bfi(Flags, Flags, 4, 1);
+                    if (flagsLive & ZYDIS_CPUFLAG_OF)
+                        a.bfc(Flags, 11, 1);
+                    ResultFlags(result, 32);
+                }
+                Write(dst, result);
+            }
+
             /// @param op Arithmetic, exchange or bit operation.
             /// @param args Operand pair. The memory address is formed before any writeback.
             void Binary(ZydisMnemonic op, const ZydisDecodedOperand* args)
@@ -1294,6 +1331,20 @@ namespace bjit::translate
                 const auto& src = args[1];
                 const unsigned bits = dst.size;
                 const bool mem = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
+                if (pendingMask)
+                {
+                    pendingMask = false;
+                    const auto result = Register(dst.reg.value);
+                    a.csel(result, Register(src.reg.value), wzr, CondCode::kCC);
+                    ClearLogicFlags();
+                    ResultFlags(result, 32);
+                    return;
+                }
+                if (op == ZYDIS_MNEMONIC_SBB && !mem && src.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.reg.value == src.reg.value)
+                {
+                    BorrowMask(dst);
+                    return;
+                }
                 if (loopCondition && op == ZYDIS_MNEMONIC_TEST)
                 {
                     const auto reg = Register(dst.reg.value);
@@ -2371,6 +2422,18 @@ namespace bjit::translate
                     {
                         after[i].Select = SubtractCondition(instruction.opcode);
                         after[i - 1].Select = after[i].Select;
+                    }
+                }
+                if (!live && options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && instruction.mnemonic == ZYDIS_MNEMONIC_SBB &&
+                    ins.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && ins.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER && ins.Operands[0].reg.value == ins.Operands[1].reg.value)
+                {
+                    const auto& prev = block[i - 1];
+                    const auto op = prev.Instruction.mnemonic;
+                    if (!prev.Ruled && prev.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && prev.Operands[0].size == 32 &&
+                        (op == ZYDIS_MNEMONIC_NEG || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_CMP))
+                    {
+                        after[i].Select = CondCode::kCC;
+                        after[i - 1].Select = CondCode::kCC;
                     }
                 }
                 // A following overwrite makes EFLAGS dead only along the
