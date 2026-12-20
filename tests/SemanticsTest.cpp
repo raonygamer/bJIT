@@ -829,6 +829,38 @@ namespace bjit::tests
             }, { { 0xffffffff, 0, 0, 0 }, 0x44, AllFlags });
         });
 
+        const TestCase ScheduledLoops("Linked loop conditions survive moves without losing exit flags", []
+        {
+            Expect("countdown with store", { 32, 0, 0, 0 }, 1, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.stc();
+                a.bind(loop);
+                a.dec(x86::eax);
+                a.lea(x86::ebx, x86::ptr(x86::ebx, 2));
+                a.mov(x86::dword_ptr(Buffer), x86::eax);
+                a.jnz(loop);
+            }, { { 0, 64, 0, 0 }, 0x45, AllFlags });
+            Expect("move after compare", { 0x10000, 0, 0, 0 }, 0, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.add(x86::eax, 3);
+                a.cmp(x86::eax, 0x10010);
+                a.mov(x86::ebx, x86::eax);
+                a.jb(loop);
+            }, { { 0x10012, 0x10012, 0, 0 }, 0, AllFlags });
+            Expect("overwrite comparison input", { 0, 0, 5, 0 }, 0, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.add(x86::eax, 1);
+                a.cmp(x86::eax, x86::ecx);
+                a.mov(x86::cl, x86::al);
+                a.jb(loop);
+            }, { { 2, 0, 2, 0 }, 0, AllFlags });
+        });
+
         const TestCase RegisterTestLoops("Register test loops use the selected byte or word and expose the exit flags", []
         {
             Expect("high byte loop", { 0x1234fc56, 0, 0, 0 }, 0, [](x86::Assembler& a)

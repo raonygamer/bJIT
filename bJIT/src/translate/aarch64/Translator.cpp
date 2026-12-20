@@ -179,11 +179,18 @@ namespace bjit::translate
             }
         }
 
+        /// A comparison and its branch back to the same block.
+        struct LoopBranch
+        {
+            unsigned Source;    ///< Instruction whose inputs survive until the branch.
+            CondCode Condition; ///< Native condition for re-entry.
+        };
+
         /// How a guest instruction makes its flags available.
         struct FlagPlan
         {
             std::optional<CondCode> Select;          ///< Subtraction feeding a conditional operation.
-            std::optional<CondCode> Loop;            ///< Condition on the block's own back edge.
+            std::optional<LoopBranch> Loop;          ///< Condition on the block's own back edge.
             std::optional<std::uint8_t> ShiftSource; ///< Register feeding a folded MOV and shift.
             bool SignedTest;                         ///< Signed condition on a full-width TEST result.
             bool BitBranch;                          ///< A single tested bit feeds TBZ or TBNZ.
@@ -435,7 +442,7 @@ namespace bjit::translate
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
-                loopCondition = live.Loop;
+                loopBranch = live.Loop;
                 selection = live.Select;
                 const auto& ins = decoded[index];
                 if (EndsBlock(ins.Instruction) || rewrite.Kind != StackForwarding::Rewrite::None)
@@ -563,7 +570,7 @@ namespace bjit::translate
             bool pendingMask = false;                    ///< A following AND consumes the subtraction condition.
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
-            std::optional<CondCode> loopCondition;       ///< Native back edge.
+            std::optional<LoopBranch> loopBranch;        ///< Native back edge.
             std::optional<std::uint8_t> shiftSource;     ///< Original source of a shifted copy.
             bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
@@ -1223,16 +1230,16 @@ namespace bjit::translate
                 const auto& ins = decoded[index];
                 const auto next = ins.GetNextAddress();
                 const auto taken = next + std::uint32_t(args[0].imm.value.s);
-                if (loopCondition)
+                if (loopBranch)
                 {
-                    const auto& previous = decoded[index - 1];
+                    const auto& previous = decoded[loopBranch->Source];
                     const auto operation = previous.Instruction.mnemonic;
                     const auto& operands = previous.Operands;
                     // Re-enter only while this very translation remains linked.
                     // A false loop condition forces NE even if the link matches.
                     LoadLink(taken);
                     a.adr(x14, startLabel);
-                    a.ccmp(x16, x14, 0, *loopCondition);
+                    a.ccmp(x16, x14, 0, loopBranch->Condition);
                     a.b_eq(startLabel);
 
                     // Recompute the flags on exit or invalidation, preserving
@@ -1252,7 +1259,7 @@ namespace bjit::translate
                     else
                         WordArithmetic(operation, operands[0], operands[1], operation == ZYDIS_MNEMONIC_CMP ? ComparisonState::Inputs : ComparisonState::Fresh);
                     const auto done = a.new_label();
-                    a.b(arm::negate_cond(*loopCondition), done);
+                    a.b(arm::negate_cond(loopBranch->Condition), done);
                     a.br(x16);
                     a.bind(done);
                     JumpTo(next);
@@ -1374,7 +1381,10 @@ namespace bjit::translate
                 const unsigned shift = 32 - dst.size;
                 const auto input = [&](const ZydisDecodedOperand& arg, Gp scratch)
                 {
-                    if (resume)
+                    // A scheduled move can use the scratch register that held
+                    // a large constant. Recreate it only for that loop exit.
+                    const bool reload = state == ComparisonState::Inputs && loopBranch->Source + 1 != index && arg.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+                    if (resume && !reload)
                         return !shift && arg.type == ZYDIS_OPERAND_TYPE_REGISTER ? Register(arg.reg.value) : scratch;
                     if (!shift)
                         return Read(arg, scratch);
@@ -1396,7 +1406,7 @@ namespace bjit::translate
                 const bool auxiliary = live & ZYDIS_CPUFLAG_AF;
                 const bool carry = !unary && (live & ZYDIS_CPUFLAG_CF);
                 const bool overflow = live & ZYDIS_CPUFLAG_OF;
-                const bool update = carry || overflow || loopCondition || selection;
+                const bool update = carry || overflow || loopBranch || selection;
                 const std::uint32_t constant = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) : 1;
                 // Adding the negated immediate produces the same result, NZV
                 // and unsigned carry as subtraction for an encodable magnitude.
@@ -1519,7 +1529,7 @@ namespace bjit::translate
                     BorrowMask(dst);
                     return;
                 }
-                if ((loopCondition || selection) && op == ZYDIS_MNEMONIC_TEST)
+                if ((loopBranch || selection) && op == ZYDIS_MNEMONIC_TEST)
                 {
                     const auto value = mem ? Read(dst, w8) : Register(dst.reg.value);
                     const unsigned shift = mem ? 0 : ShiftOf(dst.reg.value);
@@ -1536,7 +1546,7 @@ namespace bjit::translate
                     }
                     return;
                 }
-                if (!loopCondition && !selection && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
+                if (!loopBranch && !selection && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
                 {
                     const auto value = Read(dst, w8);
                     ClearLogicFlags();
@@ -2658,12 +2668,15 @@ namespace bjit::translate
         }
 
         /// @param inputs A comparison and the moves before its branch.
+        /// @param operandIndex Input that must remain available.
         /// @return Whether to protect the result from register or scratch writes.
-        bool SaveComparison(std::span<const DecodedInstruction> inputs)
+        bool SaveComparison(std::span<const DecodedInstruction> inputs, unsigned operandIndex = 0)
         {
             if (inputs.size() == 1)
                 return false;
-            const auto& operand = inputs.front().Operands[0];
+            const auto& operand = inputs.front().Operands[operandIndex];
+            if (operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                return false;
             if (operand.type != ZYDIS_OPERAND_TYPE_REGISTER || operand.size != 32)
                 return true;
             // Only a full register can be consumed directly. A partial write
@@ -2697,21 +2710,13 @@ namespace bjit::translate
             return condition;
         }
 
-        /// @param block Body including the final conditional jump.
+        /// @param comparison Instruction producing the loop condition.
+        /// @param jump Back edge to the block entry.
         /// @param live Flags read before being overwritten on re-entry.
         /// @return Native condition when the operands are safe to reuse on exit.
-        std::optional<CondCode> LoopCondition(std::span<const DecodedInstruction> block, unsigned live)
+        std::optional<CondCode> LoopCondition(const DecodedInstruction& comparison, const DecodedInstruction& jump, unsigned live)
         {
-            if (block.size() < 2)
-                return std::nullopt;
-            const auto& jump = block.back();
-            const auto& comparison = block[block.size() - 2];
             const auto& first = comparison.Operands[0];
-            if (jump.Instruction.meta.category != ZYDIS_CATEGORY_COND_BR || jump.IsBarrier() || jump.Ruled ||
-                jump.GetNextAddress() + std::uint32_t(jump.Operands[0].imm.value.s) != block.front().Address ||
-                comparison.IsBarrier() || comparison.Ruled)
-                return std::nullopt;
-
             if (comparison.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && !(live & ArithmeticFlags))
             {
                 const auto opcode = jump.Instruction.opcode;
@@ -2729,6 +2734,40 @@ namespace bjit::translate
             if (comparison.Instruction.mnemonic == ZYDIS_MNEMONIC_DEC && jump.Instruction.mnemonic == ZYDIS_MNEMONIC_JNZ && !(live & (ArithmeticFlags & ~ZYDIS_CPUFLAG_CF)))
                 return CondCode::kNE;
 
+            return std::nullopt;
+        }
+
+        /// @param block Body including the final conditional jump.
+        /// @param live Flags needed on re-entry.
+        /// @return A back edge that can use NZCV through intervening moves.
+        std::optional<LoopBranch> FindLoop(std::span<const DecodedInstruction> block, unsigned live)
+        {
+            if (block.size() < 2)
+                return std::nullopt;
+            const auto& jump = block.back();
+            if (jump.Instruction.meta.category != ZYDIS_CATEGORY_COND_BR || jump.IsBarrier() || jump.Ruled ||
+                jump.GetNextAddress() + std::uint32_t(jump.Operands[0].imm.value.s) != block.front().Address)
+                return std::nullopt;
+
+            // MOV and LEA preserve NZCV but may overwrite a comparison input.
+            // Scratch values from partial registers and memory only survive
+            // an adjacent branch.
+            for (unsigned i = unsigned(block.size()) - 1; i-- > 0;)
+            {
+                const auto& ins = block[i];
+                if (ins.IsBarrier() || ins.Ruled)
+                    break;
+                if (ins.Instruction.mnemonic == ZYDIS_MNEMONIC_MOV || ins.Instruction.mnemonic == ZYDIS_MNEMONIC_LEA)
+                    continue;
+                const auto condition = LoopCondition(ins, jump, live);
+                if (!condition)
+                    break;
+                const auto inputs = block.subspan(i, block.size() - i - 1);
+                for (unsigned n = 0; n < ins.Instruction.operand_count_visible; ++n)
+                    if (SaveComparison(inputs, n))
+                        return std::nullopt;
+                return LoopBranch{ i, *condition };
+            }
             return std::nullopt;
         }
 
@@ -2885,11 +2924,11 @@ namespace bjit::translate
             }
             if (options.T2 && !debug)
             {
-                if (const auto condition = LoopCondition(block, live))
+                if (const auto loop = FindLoop(block, live))
                 {
-                    after[block.size() - 2].Live = 0;
-                    after[block.size() - 2].Loop = condition;
-                    after[block.size() - 1].Loop = condition;
+                    after[loop->Source].Live = 0;
+                    after[loop->Source].Loop = loop;
+                    after[block.size() - 1].Loop = loop;
                 }
             }
             return after;

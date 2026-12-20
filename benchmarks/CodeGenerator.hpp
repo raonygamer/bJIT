@@ -41,6 +41,7 @@ namespace bjit::benchmarks
         guest::Address Scheduled = 0;        ///< Guards with register moves before the branch.
         guest::Address MemoryLimit = 0;      ///< Count against a word limit in memory.
         guest::Address CountUp = 0;          ///< A signed compare and branch over 32 additions.
+        guest::Address ScheduledLoop = 0;    ///< Counter with a store before the branch.
         guest::Address ByteScan = 0;         ///< Read bytes through a zero terminator.
         guest::Address Select = 0;           ///< Clamp against a stack limit and count values below it.
         guest::Address Mask = 0;             ///< Select an integer with a carry mask.
