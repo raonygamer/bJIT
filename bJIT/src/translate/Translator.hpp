@@ -203,6 +203,13 @@ namespace bjit::translate
         void DumpLink(std::uintptr_t jump, const Block& target, bool linked) const;
 
     private:
+        /// Measures the debugger prefixes only when comparing a cached translation.
+        ///
+        /// @param block The selected translation.
+        /// @param source Its original instructions, without instrumentation.
+        /// @param changes Receives each probe alongside other recorded changes.
+        void MeasureProbes(const Block& block, std::span<const DecodedInstruction> source, std::vector<guest::TranslationChange>& changes) const;
+
         /// Where decoding stopped: the address the block goes on at, or the undecodable
         /// instruction there.
         struct BlockEnd

@@ -29,7 +29,7 @@ set(BJIT_SOURCES
     src/hook/Manager.cpp
     src/magnum/Magnum.cpp
     src/magnum/MaskedStackLoad.cpp
-    src/magnum/amd64/StackForwarding.cpp
+    src/magnum/StackForwarding.cpp
     src/magnum/T1.cpp
     src/guest/Arena.cpp
     src/guest/Memory.cpp

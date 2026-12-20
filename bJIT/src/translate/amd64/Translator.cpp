@@ -2,9 +2,8 @@
 
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
-#include "magnum/Counters.hpp"
+#include "magnum/StackForwarding.hpp"
 #include "magnum/T1.hpp"
-#include "magnum/amd64/StackForwarding.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/BlockRuleContext.hpp"
@@ -198,21 +197,7 @@ namespace bjit::translate
         }
 
         using guest::TranslationStage;
-        using magnum::amd64::StackForwarding;
-
-        /// @param instruction Guest instruction synthesized by Magnum.
-        /// @return Replacement in Intel syntax, with targets relative to its original address.
-        std::string ReplacementText(const DecodedInstruction& instruction)
-        {
-            ZydisFormatter formatter;
-            ZydisFormatterInit(&formatter, ZYDIS_FORMATTER_STYLE_INTEL);
-            char text[256];
-            if (ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&formatter, &instruction.Instruction, instruction.Operands.data(), instruction.Instruction.operand_count_visible, text, sizeof(text), instruction.Address, nullptr)))
-            {
-                return text;
-            }
-            return {};
-        }
+        using magnum::StackForwarding;
 
         /// How the translation of an instruction leaves the block.
         enum class Outcome
@@ -1522,7 +1507,8 @@ namespace bjit::translate
             /// @return The XMM register that holds it.
             static x86::Vec StashRegister(std::int32_t stash)
             {
-                return x86::xmm(static_cast<std::uint32_t>(StackForwarding::FirstStash + stash));
+                constexpr std::uint32_t FirstStash = 12;
+                return x86::xmm(FirstStash + static_cast<std::uint32_t>(stash));
             }
 
             /// @param reg One of the guest's XMM registers.
@@ -2483,8 +2469,6 @@ namespace bjit::translate
             assembler.bind(resume);
         }
 
-        /// The block's instructions, decoded, reused by each thread's translations.
-        thread_local std::vector<translate::DecodedInstruction> Decoded;
     }
 
     Result<std::optional<Assembled>> Translator::AssembleCall(guest::Address entry, const Options& options) const
@@ -2519,76 +2503,6 @@ namespace bjit::translate
             return Fail(ErrorCode::Unsupported, std::format("cannot encode the call at {:#x}: {}", entry, errors.Message));
         }
         return assembled;
-    }
-
-    Result<std::optional<Block>> Translator::Translate(guest::Address entry, const Options& options) const
-    {
-        Result<std::optional<Assembled>> assembled = Assemble(entry, options);
-        if (!assembled)
-        {
-            return std::unexpected(std::move(assembled.error()));
-        }
-        if (!*assembled)
-        {
-            return std::nullopt;
-        }
-        return Place(std::move(**assembled));
-    }
-
-    Result<std::optional<Assembled>> Translator::Assemble(guest::Address entry, const Options& options) const
-    {
-        if (!options.Bypass && bindings.Contains(entry))
-        {
-            return AssembleCall(entry, options);
-        }
-        if (image.GetReadableBytes(entry) == 0)
-        {
-            return std::nullopt;
-        }
-        BeginWalks(options.Generation);
-        std::vector<translate::DecodedInstruction>& decoded = Decoded;
-        const BlockEnd end = Decode(entry, decoded);
-        // The rules take their instructions before anything is planned, so that the plans
-        // leave those to them.
-        const translate::RuleTable::Reading reading(ruleTable);
-        std::vector<Ruling> rulings;
-        if (!options.Debug && !reading.GetRules().empty())
-        {
-            rulings = ApplyRules(decoded, reading.GetRules());
-        }
-        // Magnum T1: the block's i386 rewritten into better i386. The rules' instructions are
-        // frozen, but those before them may change in number, so the rulings are found
-        // again by address.
-        magnum::T1Result t1;
-        std::vector<DecodedInstruction> beforeT1;
-        if (options.T1 && !magnum::GetT1Passes().empty())
-        {
-            if (activeDump.load(std::memory_order_relaxed))
-            {
-                beforeT1 = decoded;
-            }
-            std::vector<guest::Address> ruledAt;
-            ruledAt.reserve(rulings.size());
-            for (const Ruling& ruling : rulings)
-            {
-                ruledAt.push_back(decoded[ruling.Index].Address);
-            }
-            t1 = magnum::RunT1(decoded, magnum::GetT1Passes());
-            std::uint32_t from = 0;
-            for (std::size_t i = 0; i < rulings.size(); i++)
-            {
-                while (decoded[from].Address != ruledAt[i])
-                {
-                    from++;
-                }
-                rulings[i].Index = from;
-            }
-            if (t1.Changes == 0)
-            {
-                beforeT1.clear();
-            }
-        }
-        return Lower(entry, options, decoded, end, rulings, std::move(t1), std::move(beforeT1));
     }
 
     Result<std::optional<Assembled>> Translator::Lower(guest::Address entry, const Options& options, const std::vector<DecodedInstruction>& decoded, BlockEnd end, std::span<const Ruling> rulings, magnum::T1Result t1, std::vector<DecodedInstruction> beforeT1) const
@@ -2723,152 +2637,27 @@ namespace bjit::translate
         return assembled;
     }
 
-    void Translator::Inspect(const Block& block, std::vector<guest::TranslationChange>& changes, guest::TranslationView* baseline) const
+    void Translator::MeasureProbes(const Block& block, std::span<const DecodedInstruction> source, std::vector<guest::TranslationChange>& changes) const
     {
-        static_assert(MaxBlockInstructions * ZYDIS_MAX_INSTRUCTION_LENGTH <= UINT16_MAX);
-        changes.reserve(block.Changes.size());
-        bool rewritten = false;
-        for (const auto& mark : block.Changes)
+        // Only a comparison needs the exact extent of each probe. Measure with
+        // the same emitter, including short and long displacements into the table.
+        CodeHolder probes;
+        probes.init(runtime.environment());
+        x86::Assembler assembler(&probes);
+        for (const auto& instruction : source)
         {
-            rewritten |= mark.Stage == TranslationStage::T1;
-            changes.push_back({ mark.Stage, mark.First, mark.Last(), mark.Name ? *mark.Name : std::string{}, mark.HostBytes });
-        }
-        if (!rewritten && !baseline)
-        {
-            return;
-        }
-
-        // A private decode also works while the caller is inside a translation callback.
-        std::vector<DecodedInstruction> source;
-        const auto end = Decode(block.Entry, source);
-        if (source.empty())
-        {
-            return;
-        }
-        for (auto& instruction : source)
-        {
-            instruction.Hooked = false;
-            instruction.Watched = false;
-        }
-        if (rewritten)
-        {
-            auto optimized = source;
-            magnum::RunT1(optimized, magnum::GetT1Passes());
-            // Only accept changes present in the original emission. Never ask a mod to
-            // match or emit again, even when it is still installed.
-            for (auto& change : changes)
+            const auto at = instruction.Address;
+            if (std::ranges::any_of(block.Changes, [at](const auto& mark)
             {
-                if (change.Stage != TranslationStage::T1)
-                {
-                    continue;
-                }
-                const auto replacement = std::ranges::find(optimized, change.First, &DecodedInstruction::Address);
-                const auto input = std::ranges::find(source, change.First, &DecodedInstruction::Address);
-                if (replacement == optimized.end() || !replacement->Rewritten || input == source.end())
-                {
-                    return;
-                }
-                change.Detail = ReplacementText(*replacement);
-                *input = *replacement;
-            }
-        }
-        if (!baseline)
-        {
-            return;
-        }
-        if (block.Debug)
-        {
-            // Only a comparison needs the exact extent of each probe. Measure with
-            // the same emitter, including short and long displacements into the table.
-            CodeHolder probes;
-            probes.init(runtime.environment());
-            x86::Assembler assembler(&probes);
-            for (const auto& instruction : source)
+                return mark.First == at && mark.Stage == TranslationStage::Hook;
+            }))
             {
-                const auto at = instruction.Address;
-                if (std::ranges::any_of(block.Changes, [at](const auto& mark)
-                {
-                    return mark.First == at && mark.Stage == TranslationStage::Hook;
-                }))
-                {
-                    continue;
-                }
-                const auto start = assembler.offset();
-                EmitHook(assembler, hookStub, at, at + instruction.Instruction.length, &instruction);
-                const auto watch = std::ranges::find(changes, at, &guest::TranslationChange::First);
-                changes.insert(watch, { TranslationStage::Probe, at, at, {}, static_cast<std::uint8_t>(assembler.offset() - start) });
+                continue;
             }
+            const auto start = assembler.offset();
+            EmitHook(assembler, hookStub, at, at + instruction.Instruction.length, &instruction);
+            const auto watch = std::ranges::find(changes, at, &guest::TranslationChange::First);
+            changes.insert(watch, { TranslationStage::Probe, at, at, {}, static_cast<std::uint8_t>(assembler.offset() - start) });
         }
-        BeginWalks(std::nullopt);
-        auto plain = Lower(block.Entry, {}, source, end, {}, {}, {});
-        if (!plain || !*plain)
-        {
-            return;
-        }
-        // Resolve the private buffer as if it occupied the selected block's address.
-        // This only adjusts displacements. No JIT allocation, linking or publication.
-        auto& code = *(**plain).Code;
-        if (code.flatten() != asmjit::Error::kOk || code.resolve_cross_section_fixups() != asmjit::Error::kOk ||
-            code.relocate_to_base(block.HostStart - IndirectEntrySize) != asmjit::Error::kOk)
-        {
-            return;
-        }
-        const auto* section = code.text_section();
-        const auto bytes = (**plain).Translation.InstructionBytes;
-        if (section->buffer_size() < IndirectEntrySize + bytes)
-        {
-            return;
-        }
-        baseline->Host = block.HostStart;
-        baseline->Code.assign(section->data() + IndirectEntrySize, section->data() + IndirectEntrySize + bytes);
-        baseline->Instructions = std::move((**plain).Translation.Instructions);
-        baseline->T1 = block.T1;
     }
-
-    Result<Block> Translator::Place(Assembled assembled) const
-    {
-        Block& block = assembled.Translation;
-        const guest::Address entry = block.Entry;
-        const Options& options = assembled.From;
-        CodeHolder& code = *assembled.Code;
-        void* host = nullptr;
-        if (asmjit::Error error = runtime._add(&host, &code); error != asmjit::Error::kOk)
-        {
-            return Fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
-        }
-        block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
-        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + assembled.IndirectCheck;
-        block.HostSize = code.code_size() - IndirectEntrySize;
-        const char* stage = options.Ahead ? "Translate ahead" : "Translate";
-        if (assembled.BoundCall)
-        {
-            log.Print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, the call of a bound function", stage, entry, block.HostStart);
-            return std::move(block);
-        }
-        const magnum::T1Result& t1 = assembled.T1;
-        const std::uint64_t stashed = assembled.StashedStores;
-        const std::uint64_t rebuilt = assembled.RebuiltLoads;
-        const std::uint64_t merged = assembled.MergedStackMoves;
-        log.Print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, {} instructions, {} bytes", stage, entry, block.HostStart, block.Instructions.size(), block.HostSize);
-        if (t1.Changes != 0 && log.IsEnabled(LogCategory::Optimization))
-        {
-            std::string passes;
-            for (const auto& [name, changes] : t1.ByPass)
-            {
-                passes += std::format("{}{} {}", passes.empty() ? "" : ", ", name, changes);
-            }
-            log.Print(LogCategory::Optimization, "Magnum T1 0x{:08X}: {} instructions changed in {} rounds ({})", entry, t1.Changes, t1.Rounds, passes);
-        }
-        if (stashed != 0 || rebuilt != 0 || merged != 0)
-        {
-            log.Print(LogCategory::Optimization, "Magnum T2 0x{:08X}: stores stashed {}, loads rebuilt {}, stack moves merged {}", entry, stashed, rebuilt, merged);
-        }
-        magnum::CountRewrites(t1.Changes, stashed, rebuilt, merged);
-        if (!assembled.Decoded.empty())
-        {
-            DumpBlock(block, assembled.Decoded, assembled.BeforeT1, reinterpret_cast<std::uintptr_t>(host), code.code_size());
-        }
-        return std::move(block);
-    }
-
 }

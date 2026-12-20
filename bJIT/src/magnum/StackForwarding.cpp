@@ -1,9 +1,9 @@
-#include "magnum/amd64/StackForwarding.hpp"
+#include "magnum/StackForwarding.hpp"
 
 #include <algorithm>
 #include <optional>
 
-namespace bjit::magnum::amd64
+namespace bjit::magnum
 {
     namespace
     {

@@ -15,7 +15,7 @@
 
 /// Magnum T1, the first of Magnum's two stages: it rewrites a block's i386 into i386 that
 /// does the same faster, before Magnum T2 and the backend lower it to the host. T1 knows
-/// nothing of the host; T2 (magnum/amd64/) is where host registers and instructions come in.
+/// nothing of the host; T2 lowering is where host registers and instructions come in.
 ///
 /// The translator runs T1 after translation rules have taken their instructions, so that
 /// rules always see the guest's own code, and before the write plan and the flags' liveness
