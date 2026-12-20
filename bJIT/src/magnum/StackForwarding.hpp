@@ -63,8 +63,8 @@ namespace bjit::magnum
         /// Plans the rewrites of a block.
         ///
         /// @param block The block's decoded instructions, in order.
-        /// @return An action for each of the block's instructions. Only stores a rebuilt load
-        ///         reads are stashed.
+        /// @return An action per instruction, or an empty plan if no load qualifies.
+        ///         Only stores a rebuilt load reads are stashed.
         static std::vector<Action> Plan(std::span<const translate::DecodedInstruction> block);
     };
 }

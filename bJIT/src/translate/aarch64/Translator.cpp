@@ -182,8 +182,8 @@ namespace bjit::translate
         /// A comparison and its branch back to the same block.
         struct LoopBranch
         {
-            unsigned Source;    ///< Instruction whose inputs survive until the branch.
-            CondCode Condition; ///< Native condition for re-entry.
+            std::uint8_t Source; ///< Instruction whose inputs survive until the branch.
+            CondCode Condition;  ///< Native condition for re-entry.
         };
 
         /// How a guest instruction makes its flags available.
@@ -192,9 +192,9 @@ namespace bjit::translate
             std::optional<CondCode> Select;         ///< Subtraction feeding a conditional operation.
             std::optional<LoopBranch> Loop;         ///< Condition on the block's own back edge.
             std::optional<std::uint8_t> CopySource; ///< Register feeding a folded MOV and operation.
-            bool SignedTest;                        ///< Signed condition on a full-width TEST result.
-            bool BitBranch;                         ///< A single tested bit feeds TBZ or TBNZ.
-            bool SaveResult;                        ///< Keep a comparison across intervening instructions.
+            bool SignedTest : 1;                    ///< Signed condition on a full-width TEST result.
+            bool BitBranch : 1;                     ///< A single tested bit feeds TBZ or TBNZ.
+            bool SaveResult : 1;                    ///< Keep a comparison across intervening instructions.
             unsigned Live;                          ///< Output flags needed in guest registers.
             std::optional<CondCode> Native;         ///< NZCV is still valid after packing live guest flags.
             std::optional<CondCode> Branch;         ///< A jump using the preceding comparison directly.
@@ -1405,7 +1405,7 @@ namespace bjit::translate
                 {
                     // A scheduled move can use the scratch register that held
                     // a large constant. Recreate it only for that loop exit.
-                    const bool reload = state == ComparisonState::Inputs && loopBranch->Source + 1 != index && arg.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+                    const bool reload = state == ComparisonState::Inputs && loopBranch->Source + 1u != index && arg.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
                     if (resume && !reload)
                         return !shift && arg.type == ZYDIS_OPERAND_TYPE_REGISTER ? Register(arg.reg.value) : scratch;
                     if (!shift)
@@ -2799,7 +2799,8 @@ namespace bjit::translate
                 for (unsigned n = 0; n < ins.Instruction.operand_count_visible; ++n)
                     if (SaveComparison(inputs, n))
                         return std::nullopt;
-                return LoopBranch{ i, *condition };
+                static_assert(Translator::MaxBlockInstructions <= 256);
+                return LoopBranch{ static_cast<std::uint8_t>(i), *condition };
             }
             return std::nullopt;
         }
@@ -3035,6 +3036,7 @@ namespace bjit::translate
     {
         auto result = Start(runtime, entry, options);
         auto& block = result.Translation;
+        block.Instructions.reserve(decoded.size() + end.Undecodable);
         EncodingErrors errors;
         result.Code->set_error_handler(&errors);
         Assembler a(result.Code.get());

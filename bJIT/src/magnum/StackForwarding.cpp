@@ -319,6 +319,13 @@ namespace bjit::magnum
 
     std::vector<StackForwarding::Action> StackForwarding::Plan(std::span<const translate::DecodedInstruction> block)
     {
+        // Reuse and rebuild both end in a vector load. A scalar-only
+        // block needs neither a stash walk nor any per-instruction storage.
+        if (std::ranges::none_of(block, [](const auto& ins)
+        {
+            return RebuildableLoad(ins).has_value();
+        }))
+            return {};
         std::vector<Action> actions(block.size());
         Slots slots{};
         for (std::uint32_t index = 0; index < block.size(); index++)
