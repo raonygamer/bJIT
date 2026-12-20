@@ -175,6 +175,17 @@ namespace bjit::benchmarks
                 if (ecx == 1)
                     ebx += ecx;
             }) },
+                { "offset fields", &Program::FieldOffsets, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto field = ecx + 0x31abc;
+                const auto base = field - 0x29000;
+                ebx = ((ebx + field) ^ base) + base + 0x24304;
+            }) },
+                { "offset tables", &Program::TableOffsets, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto entry = (ecx & 7) * 3 + 1;
+                ebx = (ebx + entry) ^ (entry + 24);
+            }) },
                 { "memory random 16 MB", &Program::MemoryRandom, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t)
             {
                 edi = LCG(edi);

@@ -30,6 +30,8 @@ namespace bjit::benchmarks
         guest::Address Globals = 0;          ///< Three nearby absolute loads.
         guest::Address MemoryCounter = 0;    ///< Decrement a counter through a pointer and branch on zero.
         guest::Address GlobalCounter = 0;    ///< Increment and reload a 16-bit global.
+        guest::Address FieldOffsets = 0;     ///< A chain of LEAs with large signed displacements.
+        guest::Address TableOffsets = 0;     ///< Indexed loads from a constant table.
         guest::Address MemoryRandom = 0;     ///< A micro kernel: a dword load at a random place in 16 MB.
         guest::Address Branches = 0;         ///< A micro kernel: a branch on a random bit.
         guest::Address IntegerGuards = 0;    ///< Zero and sentinel checks with a common exit.

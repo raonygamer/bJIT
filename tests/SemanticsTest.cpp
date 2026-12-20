@@ -1559,6 +1559,17 @@ namespace bjit::tests
         /// Address inputs may overlap the output or refer to an unaligned stack slot.
         const TestCase AddressOperands("Loads and LEA consume the old base before writing the destination", []
         {
+            Expect("large wrapping field offsets", { 0xfffffff8, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.lea(x86::eax, x86::ptr(x86::eax, 0x21008));
+                a.lea(x86::ebx, x86::ptr(x86::eax, -0x29000));
+                a.lea(x86::ecx, x86::ptr(x86::ebx, INT32_MIN));
+                a.lea(x86::edx, x86::ptr(x86::ecx, 0x8000));
+            }, { { 0x21000, 0xffff8000, 0x7fff8000, 0x80000000 }, 0, 0 });
+            Expect("field address wraps before relocation", { Buffer - 0x12345678u, 0, 0, 0 }, 0x1234abcd, [](A& a)
+            {
+                a.mov(x86::eax, x86::dword_ptr(x86::eax, 0x12345678));
+            }, { { 0x1234abcd, 0, 0, 0 }, 0, 0, 0x1234abcd });
             Expect("overlapping base and scaled index", { Buffer, 0, 3, 0 }, 0x12345678, [](A& a)
             {
                 a.lea(x86::eax, x86::ptr(x86::eax, x86::ecx, 2, -12));

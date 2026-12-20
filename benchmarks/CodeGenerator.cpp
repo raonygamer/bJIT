@@ -561,6 +561,29 @@ namespace bjit::benchmarks
             a.movzx(x86::edx, counter);
             a.add(x86::ebx, x86::edx);
         }) });
+        named.push_back({ &program.FieldOffsets, generator.Kernel([&]
+        {
+            a.lea(x86::edx, x86::ptr(x86::ecx, 0x31abc));
+            a.lea(x86::edi, x86::ptr(x86::edx, -0x29000));
+            a.lea(x86::esi, x86::ptr(x86::edi, 0x24304));
+            a.add(x86::ebx, x86::edx);
+            a.xor_(x86::ebx, x86::edi);
+            a.add(x86::ebx, x86::esi);
+        }) });
+        const Label offsets = a.new_label();
+        a.align(AlignMode::kData, 4);
+        a.bind(offsets);
+        for (unsigned i = 0; i < 16; ++i)
+            a.embed_uint32(i * 3 + 1);
+        named.push_back({ &program.TableOffsets, generator.Kernel([&]
+        {
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 7);
+            a.mov(x86::esi, x86::ptr(offsets, x86::edx, 2, 0, 4));
+            a.mov(x86::edi, x86::ptr(offsets, x86::edx, 2, 32, 4));
+            a.add(x86::ebx, x86::esi);
+            a.xor_(x86::ebx, x86::edi);
+        }) });
         named.push_back({ &program.MemoryRandom, generator.Kernel([&]
         {
             a.imul(x86::edi, x86::edi, 1664525);

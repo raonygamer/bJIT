@@ -677,6 +677,20 @@ namespace bjit::translate
                 }
             }
 
+            /// @param out Register receiving a 32-bit constant.
+            /// @param value Immediate operand or address displacement.
+            void LoadWord(Gp out, std::uint32_t value)
+            {
+                // MOVZ, MOVN and ORR cover the single-instruction cases.
+                // A literal occupies the same space as MOVZ plus MOVK.
+                const auto high = value >> 16;
+                const auto low = value & 0xffffu;
+                if (low && high && low != 0xffff && high != 0xffff && !arm::Utils::is_logical_imm(value, 32))
+                    a.ldr(out, AddConstant(std::as_bytes(std::span(&value, 1)), 4));
+                else
+                    a.mov(out, value);
+            }
+
             /// Adds a wrapping byte displacement. W14 is scratch.
             /// @param out Destination.
             /// @param from Guest base offset.
@@ -685,7 +699,7 @@ namespace bjit::translate
             {
                 if (from.is_zr())
                 {
-                    a.mov(out, std::uint32_t(delta));
+                    LoadWord(out, std::uint32_t(delta));
                 }
                 else if (!delta)
                 {
@@ -694,17 +708,17 @@ namespace bjit::translate
                         a.mov(out, from);
                     }
                 }
-                else if (delta > 0 && delta <= 4095)
+                else if (delta > 0 && arm::Utils::is_add_sub_imm(std::uint32_t(delta)))
                 {
                     a.add(out, from, delta);
                 }
-                else if (delta < 0 && delta >= -4095)
+                else if (delta < 0 && arm::Utils::is_add_sub_imm(0u - std::uint32_t(delta)))
                 {
-                    a.sub(out, from, -delta);
+                    a.sub(out, from, 0u - std::uint32_t(delta));
                 }
                 else
                 {
-                    a.mov(w14, std::uint32_t(delta));
+                    LoadWord(w14, std::uint32_t(delta));
                     a.add(out, from, w14);
                 }
             }
@@ -719,7 +733,7 @@ namespace bjit::translate
                         a.add(Target.x(), Base, page);
                     else
                     {
-                        a.mov(Target, page);
+                        LoadWord(Target, page);
                         if (based)
                             a.add(Target.x(), Base, Target.x());
                     }
@@ -750,7 +764,7 @@ namespace bjit::translate
                         }
                         else
                         {
-                            a.mov(w14, displacement);
+                            LoadWord(w14, displacement);
                             base = w14;
                         }
                         a.add(out, base, Register(m.index), shift);
@@ -961,14 +975,7 @@ namespace bjit::translate
                     const auto value = std::uint32_t(op.imm.value.u);
                     if (!value)
                         return wzr;
-                    // MOVZ, MOVN and ORR cover the single-instruction cases.
-                    // A literal occupies the same space as MOVZ plus MOVK.
-                    const auto high = value >> 16;
-                    const auto low = value & 0xffffu;
-                    if (low && high && low != 0xffff && high != 0xffff && !arm::Utils::is_logical_imm(value, 32))
-                        a.ldr(out, AddConstant(std::as_bytes(std::span(&value, 1)), 4));
-                    else
-                        a.mov(out, value);
+                    LoadWord(out, value);
                 }
                 return out;
             }
