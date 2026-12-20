@@ -329,7 +329,7 @@ namespace bjit::translate
                 a.adr(x15, slot);
             }
 
-            /// Keep both invariant addresses across simple integer loops.
+            /// Keep both invariant addresses across simple loops.
             /// Calls, observers, rules and string operations can reuse X15.
             /// Absolute and indexed globals can also claim X17.
             void PrepareLoop()
@@ -344,6 +344,15 @@ namespace bjit::translate
                         continue;
                     switch (ins.Instruction.mnemonic)
                     {
+                    case ZYDIS_MNEMONIC_MOVAPS:
+                    case ZYDIS_MNEMONIC_MOVUPS:
+                    case ZYDIS_MNEMONIC_MOVSS:
+                    case ZYDIS_MNEMONIC_ADDSS:
+                    case ZYDIS_MNEMONIC_SUBSS:
+                    case ZYDIS_MNEMONIC_MULSS:
+                    case ZYDIS_MNEMONIC_COMISS:
+                    case ZYDIS_MNEMONIC_UCOMISS:
+                    case ZYDIS_MNEMONIC_XORPS:
                     case ZYDIS_MNEMONIC_MOV:
                     case ZYDIS_MNEMONIC_MOVSX:
                     case ZYDIS_MNEMONIC_MOVZX:
@@ -363,7 +372,9 @@ namespace bjit::translate
                     case ZYDIS_MNEMONIC_CMP:
                         break;
                     default:
-                        return;
+                        if (ins.Instruction.meta.category != ZYDIS_CATEGORY_CMOV)
+                            return;
+                        break;
                     }
                     for (unsigned n = 0; n < ins.Instruction.operand_count_visible; ++n)
                     {

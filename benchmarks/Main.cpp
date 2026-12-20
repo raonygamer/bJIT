@@ -265,6 +265,14 @@ namespace bjit::benchmarks
                 if (value && value < 32 && value != 15)
                     ebx += value + 1;
             }) },
+                { "count selected", &Program::CountSelect, n(5e6), [](std::uint32_t iterations)
+            {
+                return iterations * 31;
+            } },
+                { "count scalar", &Program::CountScalar, n(5e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += std::min((ecx & 63u) + 1, 32u);
+            }) },
                 { "count search", &Program::CountSearch, n(5e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += std::min(ecx & 63u, 32u);

@@ -747,6 +747,42 @@ namespace bjit::benchmarks
             a.mov(x86::ebx, x86::esi);
             a.bind(skip);
         }) });
+        named.push_back({ &program.CountSelect, generator.Kernel([&]
+        {
+            const auto loop = a.new_label();
+            a.xor_(x86::esi, x86::esi);
+            a.xor_(x86::edx, x86::edx);
+            a.bind(loop);
+            a.cmp(x86::edx, x86::esi);
+            a.cmovb(x86::edx, x86::esi);
+            a.inc(x86::esi);
+            a.cmp(x86::esi, 32);
+            a.jl(loop);
+            a.add(x86::ebx, x86::edx);
+        }) });
+        named.push_back({ &program.CountScalar, generator.Kernel([&]
+        {
+            const auto loop = a.new_label();
+            const auto done = a.new_label();
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 63);
+            a.cvtsi2ss(x86::xmm2, x86::edx);
+            a.xorps(x86::xmm0, x86::xmm0);
+            a.push(0x3f800000);
+            a.xor_(x86::esi, x86::esi);
+            a.bind(loop);
+            a.movss(x86::xmm1, x86::dword_ptr(x86::esp));
+            a.addss(x86::xmm0, x86::xmm1);
+            a.comiss(x86::xmm2, x86::xmm0);
+            a.jb(done);
+            a.inc(x86::esi);
+            a.cmp(x86::esi, 32);
+            a.jl(loop);
+            a.bind(done);
+            a.pop(x86::edx);
+            a.cvttss2si(x86::edx, x86::xmm0);
+            a.add(x86::ebx, x86::edx);
+        }) });
         named.push_back({ &program.CountSearch, generator.Kernel([&]
         {
             const auto loop = a.new_label();
