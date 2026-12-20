@@ -600,6 +600,26 @@ namespace bjit::benchmarks
             a.xor_(x86::ebx, x86::eax);
             a.add(x86::ebx, x86::ecx);
         }) });
+        named.push_back({ &program.ShuffleAxes, generator.Kernel([&]
+        {
+            a.movd(x86::xmm0, x86::ecx);
+            a.movd(x86::xmm1, x86::ebx);
+            a.unpcklps(x86::xmm0, x86::xmm1);
+            a.unpcklps(x86::xmm1, x86::xmm0);
+            a.shufps(x86::xmm0, x86::xmm0, 0xC9);
+            a.shufps(x86::xmm1, x86::xmm1, 0xD2);
+            a.movaps(x86::xmm2, x86::xmm0);
+            a.shufps(x86::xmm2, x86::xmm0, 0xC9);
+            a.movaps(x86::xmm3, x86::xmm1);
+            a.shufps(x86::xmm3, x86::xmm1, 0xD2);
+            a.xorps(x86::xmm0, x86::xmm3);
+            a.xorps(x86::xmm1, x86::xmm2);
+            a.movd(x86::eax, x86::xmm0);
+            a.add(x86::ebx, x86::eax);
+            a.shufps(x86::xmm1, x86::xmm1, 0x55);
+            a.movd(x86::eax, x86::xmm1);
+            a.xor_(x86::ebx, x86::eax);
+        }) });
         named.push_back({ &program.GlobalCounter, generator.Kernel([&]
         {
             const auto counter = x86::word_ptr(MicroData + HalfBytes - 32);

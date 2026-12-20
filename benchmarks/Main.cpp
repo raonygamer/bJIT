@@ -236,6 +236,11 @@ namespace bjit::benchmarks
                 ebx ^= (ecx >> 2) & 1;
                 ebx += ecx;
             }) },
+                { "sse axis rotations", &Program::ShuffleAxes, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ebx ^ ecx;
+                ebx = (ebx + value) ^ value;
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;

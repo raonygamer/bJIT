@@ -3343,7 +3343,16 @@ namespace bjit::translate
             /// @param out Destination whose upper lanes must survive.
             void MergeScalar(Vec out);
 
-            std::bitset<8> scalarXmm;                                   ///< XMM registers whose upper 96 bits are known zero.
+            std::bitset<8> scalarXmm;                              ///< XMM registers whose upper 96 bits are known zero.
+            std::bitset<Translator::MaxBlockInstructions> rotated; ///< Copied rotation already emitted from its original input.
+            std::array<std::uint8_t, 2> tableMask{};               ///< Shuffle order held by each table.
+            /// @param mask Lane order.
+            /// @return A NEON byte index vector.
+            Vec ShuffleTable(std::uint8_t mask);
+            /// @param input Register rotated in place.
+            /// @param mask First XYZ rotation.
+            void RotateCopy(Vec input, std::uint8_t mask);
+            std::array<unsigned, 2> tableAfter{};                       ///< SHUFPS table available in Q30 or Q31 after this instruction.
             std::bitset<Translator::MaxBlockInstructions> singleSource; ///< SHUFPS reads a forwarded register copy.
 
             /// @return Whether a following shuffle can read this move's source directly.
@@ -4871,6 +4880,75 @@ namespace bjit::translate
         return false;
     }
 
+    /// @param step Candidate between two uses of a table.
+    /// @return Whether this instruction uses only XMM registers and keeps Q30 and Q31.
+    static bool ShuffleStep(const DecodedInstruction& step)
+    {
+        const auto op = step.Instruction.mnemonic;
+        return !step.Ruled && !step.IsBarrier() && step.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+               step.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+               (op == ZYDIS_MNEMONIC_SHUFPS || op == ZYDIS_MNEMONIC_MOVAPS || op == ZYDIS_MNEMONIC_MULPS);
+    }
+
+    Vec BlockBuilder::ShuffleTable(std::uint8_t mask)
+    {
+        // Cross products alternate the two XYZ rotations. Keep their
+        // tables in separate scratch registers across register-only
+        // shuffles, copies and multiplies. Other lowerings can use both.
+        const auto slot = mask & 1;
+        const auto table = q(30 + slot);
+        auto& after = tableAfter[slot];
+        const auto& ins = decoded[index];
+        const bool cache = block.T2 && !block.Debug && !ins.IsBarrier() && !ins.Ruled;
+        if (!cache || !after || tableMask[slot] != mask ||
+            !std::ranges::all_of(decoded.subspan(after, index - after), ShuffleStep))
+        {
+            std::array<std::byte, 16> indices;
+            for (unsigned i = 0; i < indices.size(); ++i)
+                indices[i] = std::byte(4 * ((mask >> (2 * (i / 4))) & 3) + i % 4);
+            a.ldr(table, AddConstant(indices, 16));
+        }
+        after = cache ? index + 1 : 0;
+        tableMask[slot] = mask;
+        return table;
+    }
+
+    void BlockBuilder::RotateCopy(Vec input, std::uint8_t mask)
+    {
+        if (!block.T2 || block.Debug || decoded[index].IsBarrier() || decoded[index].Ruled)
+            return;
+        // Two identical XYZ rotations compose to the inverse rotation.
+        // Emit it before overwriting the input, provided no intervening
+        // instruction can observe or replace the copy destination.
+        std::bitset<8> touched;
+        touched.set(input.id());
+        for (auto i = index + 1; i + 1 < decoded.size() && i <= index + 4; ++i)
+        {
+            const auto& ins = decoded[i];
+            if (!ShuffleStep(ins))
+                return;
+            const auto out = VectorRegister(ins.Operands[0]);
+            const auto src = VectorRegister(ins.Operands[1]);
+            if (out.id() == input.id())
+                return;
+            if (ins.Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS && src.id() == input.id() && !touched[out.id()])
+            {
+                const auto& next = decoded[i + 1];
+                if (next.Instruction.mnemonic == ZYDIS_MNEMONIC_SHUFPS && ShuffleStep(next) &&
+                    next.Operands[0].reg.value == ins.Operands[0].reg.value &&
+                    next.Operands[1].reg.value == ins.Operands[1].reg.value && next.Operands[2].imm.value.u == mask)
+                {
+                    const auto inverse = ShuffleTable(mask == 0xC9 ? 0xD2 : 0xC9);
+                    a.tbl(out.b16(), input.b16(), inverse.b16());
+                    rotated.set(i + 1);
+                    return;
+                }
+            }
+            touched.set(out.id());
+            touched.set(src.id());
+        }
+    }
+
     void BlockBuilder::Shuffle(Vec out, Vec in, std::uint8_t mask)
     {
         if (mask % 0x55 == 0)
@@ -4891,11 +4969,10 @@ namespace bjit::translate
         }
         else
         {
-            std::array<std::byte, 16> indices;
-            for (unsigned i = 0; i < indices.size(); ++i)
-                indices[i] = std::byte(4 * ((mask >> (2 * (i / 4))) & 3) + i % 4);
-            a.ldr(q29, AddConstant(indices, 16));
-            a.tbl(out.b16(), in.b16(), v29.b16());
+            const auto table = ShuffleTable(mask);
+            if (out.id() == in.id() && (mask == 0xC9 || mask == 0xD2))
+                RotateCopy(in, mask);
+            a.tbl(out.b16(), in.b16(), table.b16());
         }
     }
 
@@ -5289,7 +5366,7 @@ namespace bjit::translate
             a.zip2(out.s4(), out.s4(), in.s4());
             return true;
         case ZYDIS_MNEMONIC_SHUFPS:
-            if (index && index == broadcast)
+            if ((index && index == broadcast) || rotated[index])
                 return true;
             [[fallthrough]];
         case ZYDIS_MNEMONIC_PSHUFD:

@@ -429,6 +429,35 @@ namespace bjit::tests
                     }
                 }, expected);
             }
+            Expect("alternating XYZ rotations", { 1, 2, 3, 4, 5, 6, 7, 8 }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.movups(x86::xmm1, In(4, 16));
+                a.shufps(x86::xmm0, x86::xmm0, 0xC9);
+                a.shufps(x86::xmm1, x86::xmm1, 0xD2);
+                a.movaps(x86::xmm2, x86::xmm0);
+                a.shufps(x86::xmm2, x86::xmm0, 0xC9);
+                a.movaps(x86::xmm3, x86::xmm1);
+                a.shufps(x86::xmm3, x86::xmm1, 0xD2);
+                a.movups(Out(0, 16), x86::xmm0);
+                a.movups(Out(4, 16), x86::xmm1);
+                a.movups(Out(8, 16), x86::xmm2);
+                a.movups(Out(12, 16), x86::xmm3);
+            }, { 2, 3, 1, 4, 7, 5, 6, 8, 3, 1, 2, 4, 6, 7, 5, 8 });
+            Expect("rotation copy destination is still in use", { 1, 2, 3, 4, 5, 6, 7, 8 }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.movups(x86::xmm1, In(4, 16));
+                a.shufps(x86::xmm0, x86::xmm0, 0xC9);
+                a.movaps(x86::xmm2, x86::xmm1);
+                a.movaps(x86::xmm1, x86::xmm0);
+                a.shufps(x86::xmm1, x86::xmm0, 0xC9);
+                a.rcpps(x86::xmm3, x86::xmm2);
+                a.shufps(x86::xmm0, x86::xmm0, 0xC9);
+                a.movups(Out(0, 16), x86::xmm0);
+                a.movups(Out(4, 16), x86::xmm1);
+                a.movups(Out(8, 16), x86::xmm2);
+            }, { 3, 1, 2, 4, 3, 1, 2, 4, 5, 6, 7, 8 });
             Expect("interleaved shuffle copies", { 1, 2, 3, 4, 5, 6, 7, 8 }, [](A& a)
             {
                 a.movups(x86::xmm0, In(0, 16));
