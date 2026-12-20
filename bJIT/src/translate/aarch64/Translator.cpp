@@ -2789,6 +2789,14 @@ namespace bjit::translate
                 }
                 if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size == 32)
                 {
+                    if (src.type == ZYDIS_OPERAND_TYPE_MEMORY && src.size == 32)
+                    {
+                        if (const auto lane = ForwardScalar(src))
+                        {
+                            a.fmov(Register(dst.reg.value), *lane);
+                            return;
+                        }
+                    }
                     Write(dst, Read(src, Register(dst.reg.value)));
                     if (dst.reg.value == ZYDIS_REGISTER_EBP && src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value == ZYDIS_REGISTER_ESP)
                         framePointer = true;
@@ -3965,7 +3973,7 @@ namespace bjit::translate
         const auto& src = ins.Operands[1];
         const auto imm8 = std::uint8_t(ins.Operands[2].imm.value.u);
         const Vec out = VectorRegister(dst);
-        const Vec in = VectorRegister(src);
+        Vec in = VectorRegister(src);
         const bool load = src.type == ZYDIS_OPERAND_TYPE_MEMORY;
         const bool store = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
         // Scalar A64 operations clear the rest of the destination. After a
@@ -4163,23 +4171,19 @@ namespace bjit::translate
         }
         if (load)
         {
-            const auto address = Access(src);
             if (src.size == 32)
             {
-                a.ldr(s28, address);
+                if (const auto lane = ForwardScalar(src))
+                    in = *lane;
+                else
+                    a.ldr(s28, Access(src));
             }
             else if (src.size == 64)
-            {
-                a.ldr(d28, address);
-            }
+                a.ldr(d28, Access(src));
             else if (src.size == 128)
-            {
-                a.ldr(q28, address);
-            }
+                a.ldr(q28, Access(src));
             else
-            {
                 return false;
-            }
         }
         const bool scalar = dst.size == 32;
         const auto first = scalarPending ? s29 : (scalar ? out.s() : out.s4());

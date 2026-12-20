@@ -1001,6 +1001,27 @@ namespace bjit::benchmarks
         };
         signMask(program.SignMask, false);
         signMask(program.ByteSignMask, true);
+        named.push_back({ &program.ScalarBits, generator.Kernel([&]
+        {
+            a.movd(x86::xmm0, x86::ebx);
+            a.sub(x86::esp, 4);
+            a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+            a.mov(x86::ebx, x86::dword_ptr(x86::esp));
+            a.add(x86::esp, 4);
+            a.add(x86::ebx, x86::ecx);
+        }) });
+        named.push_back({ &program.ScalarSum, generator.Kernel([&]
+        {
+            a.mov(x86::edx, x86::ebx);
+            a.and_(x86::edx, 1023);
+            a.cvtsi2ss(x86::xmm0, x86::edx);
+            a.sub(x86::esp, 4);
+            a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+            a.addss(x86::xmm0, x86::dword_ptr(x86::esp));
+            a.add(x86::esp, 4);
+            a.cvttss2si(x86::ebx, x86::xmm0);
+            a.add(x86::ebx, x86::ecx);
+        }) });
         named.push_back({ &program.ScalarStores, generator.Kernel([&]
         {
             a.movd(x86::xmm0, x86::ecx);

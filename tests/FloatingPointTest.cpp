@@ -407,6 +407,26 @@ namespace bjit::tests
             }, { 3, 1, 1, 2, 2, 3, 1, 1, 2, 3, 8, 5, 7, 5, 6, 8 });
         });
 
+        const TestCase ScalarOperands("Scalar spills feed integer bit copies and single-lane arithmetic", []
+        {
+            Expect("scalar stack operands", { Bits(9.f), 2, 3, 4, 0x80000000, Bits(16.f) }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.movss(x86::xmm1, In(4));
+                a.movss(x86::xmm2, In(5));
+                a.sub(x86::esp, 8);
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm1);
+                a.mov(x86::eax, x86::dword_ptr(x86::esp));
+                a.mov(Out(4), x86::eax);
+                a.movss(x86::dword_ptr(x86::esp, 4), x86::xmm0);
+                a.sqrtss(x86::xmm0, x86::dword_ptr(x86::esp, 4));
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm2);
+                a.addss(x86::xmm0, x86::dword_ptr(x86::esp, 4));
+                a.movups(Out(0, 16), x86::xmm0);
+                a.add(x86::esp, 8);
+            }, { Bits(12.f), 2, 3, 4, 0x80000000 });
+        });
+
         const TestCase ScalarStores("Adjacent scalar stores retain address order and forward the last lane", []
         {
             Expect("stack store pairs", { 1, 2, 3 }, [](A& a)
