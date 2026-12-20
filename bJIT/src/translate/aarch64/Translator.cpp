@@ -2121,18 +2121,34 @@ namespace bjit::translate
                 const bool rotate = op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_ROR;
                 const bool left = op == ZYDIS_MNEMONIC_SHL || op == ZYDIS_MNEMONIC_ROL;
                 const auto input = copySource ? w(*copySource) : value;
-                // Exchange the operands of a commutative operation so its
-                // shifted input uses the native barrel shifter. The other
-                // input must still denote the original, unshifted register.
-                if (!rotate && !flagsLive && block.T2 && !block.Debug && index + 1 < decoded.size() &&
+                if (shiftedAt && shiftedAt == index)
+                {
+                    // SHL followed by SAR of the same count extends the low
+                    // field. SAR shifts out a zero introduced by SHL.
+                    a.sbfx(value, shiftedInput, 0, 32 - count);
+                    if (flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF))
+                        a.mov(CV, wzr);
+                    ShiftFlags(value, 32);
+                    return;
+                }
+                if (!rotate && (left || !flagsLive) && block.T2 && !block.Debug && index + 1 < decoded.size() &&
                     !decoded[index].IsBarrier() && !decoded[index].Ruled)
                 {
                     const auto& next = decoded[index + 1];
                     const auto operation = next.Instruction.mnemonic;
                     const auto& lhs = next.Operands[0];
                     const auto& rhs = next.Operands[1];
-                    if (!next.IsBarrier() && !next.Ruled && lhs.type == ZYDIS_OPERAND_TYPE_REGISTER && lhs.reg.value == decoded[index].Operands[0].reg.value &&
-                        rhs.type == ZYDIS_OPERAND_TYPE_REGISTER && rhs.reg.value != lhs.reg.value &&
+                    const bool same = !next.IsBarrier() && !next.Ruled && lhs.type == ZYDIS_OPERAND_TYPE_REGISTER && lhs.reg.value == decoded[index].Operands[0].reg.value;
+                    if (same && left && operation == ZYDIS_MNEMONIC_SAR && rhs.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && (rhs.imm.value.u & 31) == count)
+                    {
+                        shiftedAt = index + 1;
+                        shiftedInput = input;
+                        return;
+                    }
+                    // Exchange the operands of a commutative operation so its
+                    // shifted input uses the native barrel shifter. The other
+                    // input must still denote the original, unshifted register.
+                    if (same && !flagsLive && rhs.type == ZYDIS_OPERAND_TYPE_REGISTER && rhs.reg.value != lhs.reg.value &&
                         (operation == ZYDIS_MNEMONIC_ADD || operation == ZYDIS_MNEMONIC_OR || operation == ZYDIS_MNEMONIC_XOR || operation == ZYDIS_MNEMONIC_AND))
                     {
                         shiftedAt = index + 1;

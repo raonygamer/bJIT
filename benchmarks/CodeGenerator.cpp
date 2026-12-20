@@ -1111,6 +1111,12 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::ecx);
             a.xor_(x86::ebx, 7);
         }) });
+        named.push_back({ &program.SignedField, generator.Kernel([&]
+        {
+            a.shl(x86::ebx, 15);
+            a.sar(x86::ebx, 15);
+            a.sub(x86::ebx, x86::ecx);
+        }) });
         named.push_back({ &program.ShiftLogic, generator.Kernel([&]
         {
             a.shr(x86::ebx, 3);

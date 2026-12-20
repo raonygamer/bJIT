@@ -384,6 +384,10 @@ namespace bjit::benchmarks
             {
                 ebx = ((ebx << 5) + ecx) ^ 7;
             }) },
+                { "signed field", &Program::SignedField, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = ((ebx & 0x1ffffu) ^ 0x10000u) - 0x10000u - ecx;
+            }) },
                 { "fold shift xor", &Program::ShiftLogic, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx = ((ebx >> 3) ^ ecx) + ecx;

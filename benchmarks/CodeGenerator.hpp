@@ -81,6 +81,7 @@ namespace bjit::benchmarks
         guest::Address LargePush = 0;        ///< Pass large immediates through the guest stack.
         guest::Address LargeMove = 0;        ///< Consume full-width integer constants.
         guest::Address ShiftAdd = 0;         ///< Scale an index and add a base.
+        guest::Address SignedField = 0;      ///< Sign-extend the low 17 bits using two shifts.
         guest::Address ShiftLogic = 0;       ///< Mix a shifted value with another register.
         guest::Address FieldTest = 0;        ///< Branch on a byte loaded into a partial register.
         guest::Address FloatFlags = 0;       ///< Read carry, parity and equality from an SSE comparison.

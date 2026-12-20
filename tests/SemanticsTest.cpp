@@ -508,6 +508,22 @@ namespace bjit::tests
 
         const TestCase ShiftedOperands("Shifted inputs preserve arithmetic flags, source copies and aliasing", []
         {
+            Expect("signed field from copy", { 0, 0x40110003, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::eax, x86::ebx);
+                a.shl(x86::eax, 15);
+                a.sar(x86::eax, 15);
+            }, { { 0xffff0003, 0x40110003, 0, 0 }, 0x84, ShiftFlags });
+            Expect("masked shifts sign extend one bit", { 0x80000001, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.shl(x86::eax, 63);
+                a.sar(x86::eax, 31);
+            }, { { 0xffffffff, 0, 0, 0 }, 0x84, ShiftFlags });
+            Expect("unequal shifts retain carry", { 3, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.shl(x86::eax, 2);
+                a.sar(x86::eax, 3);
+            }, { { 1, 0, 0, 0 }, 1, ShiftFlags });
             Expect("shifted signed overflow", { 0x20000000, 0x40000000, 0, 0 }, 0, [](A& a)
             {
                 a.shl(x86::eax, 1);
