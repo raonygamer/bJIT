@@ -1069,8 +1069,7 @@ namespace bjit::translate
                 }
                 if (!keep && (flagsLive & ZYDIS_CPUFLAG_CF))
                 {
-                    a.lsr(x11, x10, bits);
-                    a.bfi(Flags, w11, 0, 1);
+                    a.bfxil(Flags.x(), x10, bits, 1);
                 }
                 if (flagsLive & (ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_AF))
                 {
@@ -1331,11 +1330,23 @@ namespace bjit::translate
             /// loads and W28/NZCV. No operand may be read from memory twice.
             void WordArithmetic(ZydisMnemonic op, const ZydisDecodedOperand& dst, const ZydisDecodedOperand& src, bool resume = false)
             {
+                // Left-align narrow comparisons so SUBS produces the guest
+                // sign, overflow, carry and zero for the actual operand width.
+                const unsigned shift = 32 - dst.size;
                 const auto input = [&](const ZydisDecodedOperand& arg, Gp scratch)
                 {
-                    if (!resume)
+                    if (resume)
+                        return !shift && arg.type == ZYDIS_OPERAND_TYPE_REGISTER ? Register(arg.reg.value) : scratch;
+                    if (!shift)
                         return Read(arg, scratch);
-                    return arg.type == ZYDIS_OPERAND_TYPE_REGISTER ? Register(arg.reg.value) : scratch;
+                    if (arg.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                        a.mov(scratch, std::uint32_t(arg.imm.value.u) << shift);
+                    else
+                    {
+                        const bool low = arg.type == ZYDIS_OPERAND_TYPE_REGISTER && !ShiftOf(arg.reg.value);
+                        a.lsl(scratch, low ? Register(arg.reg.value) : Read(arg, scratch), shift);
+                    }
+                    return scratch;
                 };
                 const unsigned live = resume ? ArithmeticFlags : flagsLive;
                 const bool unary = op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC;
@@ -1350,9 +1361,9 @@ namespace bjit::translate
                 const std::uint32_t constant = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) : 1;
                 // Adding the negated immediate produces the same result, NZV
                 // and unsigned carry as subtraction for an encodable magnitude.
-                const bool reverse = !negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && constant > 0x80000000u && arm::Utils::is_add_sub_imm(0u - constant);
-                const bool immediate = unary || reverse || (!negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && arm::Utils::is_add_sub_imm(constant));
-                const bool aligned = immediate && (constant & 15) == 0;
+                const bool reverse = !shift && !negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && constant > 0x80000000u && arm::Utils::is_add_sub_imm(0u - constant);
+                const bool immediate = unary || reverse || (!shift && !negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && arm::Utils::is_add_sub_imm(constant));
+                const bool aligned = (immediate || (shift && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)) && (constant & 15) == 0;
                 const auto emit = [&](auto right)
                 {
                     // Only bit 4 of a constant enters the auxiliary carry.
@@ -1400,9 +1411,11 @@ namespace bjit::translate
                 else if (auxiliary)
                 {
                     a.eor(w11, w11, result);
-                    a.lsr(w11, w11, 4);
+                    a.lsr(w11, w11, 4 + shift);
                     a.bfi(Flags, w11, 4, 1);
                 }
+                if (shift && (live & (ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_ZF)))
+                    a.asr(result, result, shift);
                 if (resume)
                     StoreResult(result, 32, true);
                 else
@@ -1491,7 +1504,7 @@ namespace bjit::translate
                     ResultFlags(value, bits);
                     return;
                 }
-                if (bits == 32 && (op == ZYDIS_MNEMONIC_CMP || (!mem && (op == ZYDIS_MNEMONIC_ADD || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_NEG))))
+                if (op == ZYDIS_MNEMONIC_CMP || (bits == 32 && !mem && (op == ZYDIS_MNEMONIC_ADD || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_NEG)))
                 {
                     WordArithmetic(op, dst, src);
                     return;
@@ -2747,7 +2760,7 @@ namespace bjit::translate
                         {
                             // The zero-immediate shortcut emits no SUBS.
                             const auto& rhs = producer.Operands[1];
-                            if (op == ZYDIS_MNEMONIC_CMP && *source + 1 == i && producer.Operands[0].size == 32 &&
+                            if (op == ZYDIS_MNEMONIC_CMP && *source + 1 == i &&
                                 (rhs.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || std::uint32_t(rhs.imm.value.u)))
                                 after[i].Native = SubtractCondition(instruction.opcode);
                         }

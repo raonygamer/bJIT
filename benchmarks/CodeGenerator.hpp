@@ -33,6 +33,7 @@ namespace bjit::benchmarks
         guest::Address IntegerGuards = 0;    ///< Zero and sentinel checks with a common exit.
         guest::Address ShiftCarry = 0;       ///< Variable shift with a carry consumer.
         guest::Address BitMask = 0;          ///< A variable bit mask and bit reader.
+        guest::Address ByteBounds = 0;       ///< Signed and unsigned byte comparisons.
         guest::Address ByteFlags = 0;        ///< Byte masks and signed tests with partial writes.
         guest::Address Positive = 0;         ///< Signed and carry-free TEST guards.
         guest::Address RangeGuards = 0;      ///< Signed and unsigned bounds checks.

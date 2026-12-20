@@ -175,6 +175,11 @@ namespace bjit::benchmarks
                 const auto shift = ecx & 31;
                 ebx += (edi >> shift) | (1u << shift);
             }) },
+                { "byte bounds", &Program::ByteBounds, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                if (std::uint8_t(ecx) >= 3 && std::int8_t(ecx) >= -4 && std::uint8_t(ecx >> 8) != 3)
+                    ebx += ecx;
+            }) },
                 { "byte flags", &Program::ByteFlags, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 0xffff0000u) | 0x100;

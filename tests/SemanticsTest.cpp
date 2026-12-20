@@ -710,6 +710,33 @@ namespace bjit::tests
             Expect("positive", { 1, 0x800, 0, 0 }, 0, guards, { { 1, 0x800, 1, 0 }, 0, AllFlags });
         });
 
+        const TestCase NarrowGuards("Byte and word comparisons keep width-specific flags on exit", []
+        {
+            const auto guards = [](A& a)
+            {
+                const auto done = a.new_label();
+                a.cmp(x86::ah, 1);
+                a.jl(done);
+                a.cmp(x86::al, x86::bh);
+                a.jb(done);
+                a.cmp(x86::word_ptr(Buffer), x86::cx);
+                a.jg(done);
+                a.cmp(x86::dx, -1);
+                a.jne(done);
+                a.add(x86::eax, 1);
+                a.bind(done);
+            };
+            const Registers high{ 0x80ff, 0, 0, 0 };
+            const Registers low{ 0x0111, 0x1200, 0, 0 };
+            const Registers overflow{ 0x0100, 0, 0xffff, 0 };
+            const Registers unequal{ 0x0100, 0, 0, 0 };
+            Expect("signed high byte overflow", high, 0, guards, { high, 0x810, AllFlags });
+            Expect("low byte borrow", low, 0, guards, { low, 0x95, AllFlags });
+            Expect("word memory overflow", overflow, 0x7fff, guards, { overflow, 0x885, AllFlags, 0x7fff });
+            Expect("word negative immediate", unequal, 0, guards, { unequal, 0x11, AllFlags });
+            Expect("word match", { 0x0100, 0, 0, 0xffff }, 0, guards, { { 0x0101, 0, 0, 0xffff }, 0, AllFlags });
+        });
+
         const TestCase RangeBranches("Ordered guards retain the comparison flags on each exit", []
         {
             const auto guards = [](A& a)
