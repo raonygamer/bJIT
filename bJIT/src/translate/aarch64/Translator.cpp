@@ -575,10 +575,14 @@ namespace bjit::translate
             void Begin(unsigned at, WritePlan plan, std::span<const StackForwarding::Action> actions, FlagPlan live)
             {
                 index = at;
-                // X17 is available between transfers. A call, hook or rule
-                // can overwrite it before the next guest instruction.
-                if (at && (EndsBlock(decoded[at - 1].Instruction) || decoded[at - 1].IsBarrier() || decoded[at - 1].Ruled))
-                    globalAddress.reset();
+                // A conditional exit leaves X17 alone on the fallthrough.
+                // Calls return a guest PC there. Observers may clobber it.
+                if (at)
+                {
+                    const auto& previous = decoded[at - 1];
+                    if (previous.IsBarrier() || previous.Ruled || previous.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
+                        globalAddress.reset();
+                }
                 marks = plan;
                 rewrite = actions.empty() ? StackForwarding::Action{} : actions[at];
                 nextRewrite = at + 1 < actions.size() && actions[at + 1].Kind != StackForwarding::Rewrite::None;
@@ -947,6 +951,17 @@ namespace bjit::translate
                 return (offset >= -256 && offset <= 255) || (offset >= 0 && unsigned(offset) % bytes == 0 && unsigned(offset) / bytes < 4096);
             }
 
+            /// @param first Guest address of the first byte written.
+            /// @param bytes Size of the absolute write or merged span.
+            /// @return Whether the XBE reservation excludes write tracking.
+            bool PrivateWrite(std::uint32_t first, unsigned bytes) const
+            {
+                // A register bit index can select a different word.
+                const auto opcode = decoded[index].Instruction.mnemonic;
+                return opcode != ZYDIS_MNEMONIC_BTS && opcode != ZYDIS_MNEMONIC_BTR && opcode != ZYDIS_MNEMONIC_BTC &&
+                       first >= image.GetBaseAddress() && std::uint64_t(first - image.GetBaseAddress()) + bytes <= image.GetImageSize();
+            }
+
             /// @param op Absolute memory operand.
             /// @param store Whether the access needs a write mark.
             /// @return A displacement from a cached page or the full address
@@ -962,6 +977,15 @@ namespace bjit::translate
                     !FitsOffset(offset, op.size / 8) || offset + op.size / 8 > mask + 1)
                     return Memory(op);
 
+                // A scaled offset reaches up to 4095 elements. Only tracked
+                // stores need X17 on the exact guest page for MarkPage.
+                if (globalAddress && address >= *globalAddress && page != *globalAddress)
+                {
+                    const auto delta = address - *globalAddress;
+                    const unsigned bytes = op.size / 8;
+                    if (delta < 4096 * bytes && FitsOffset(delta, bytes) && (!store || PrivateWrite(address, bytes)))
+                        return ptr(Target.x(), delta);
+                }
                 GlobalBase(page);
                 return ptr(Target.x(), offset);
             }
@@ -1063,10 +1087,7 @@ namespace bjit::translate
                     const bool span = marks.Mark == WritePlan::Kind::Span;
                     const auto first = std::uint32_t(span ? marks.First : op.mem.disp.value);
                     const auto bytes = span ? marks.Size : op.size / 8;
-                    const auto opcode = decoded[index].Instruction.mnemonic;
-                    // A register bit index can select a different word.
-                    if (opcode != ZYDIS_MNEMONIC_BTS && opcode != ZYDIS_MNEMONIC_BTR && opcode != ZYDIS_MNEMONIC_BTC &&
-                        first >= image.GetBaseAddress() && std::uint64_t(first - image.GetBaseAddress()) + bytes <= image.GetImageSize())
+                    if (PrivateWrite(first, bytes))
                         return;
                 }
                 // Global checked that the entire store fits in this page.

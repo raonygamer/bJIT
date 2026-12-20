@@ -295,6 +295,11 @@ namespace bjit::benchmarks
                 if (!(value >> 31))
                     ebx = (ebx + value) ^ ecx;
             }) },
+                { "guarded globals", &Program::GuardedGlobals, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                if (ecx & 31)
+                    ebx += ecx;
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;

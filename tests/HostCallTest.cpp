@@ -566,22 +566,29 @@ namespace bjit::tests
                 0xA3, 0xFE, 0x2F, 0x00, 0x40, // mov [0x40002FFE], eax
                 0xA3, 0x00, 0x45, 0x00, 0x40, // mov [0x40004500], eax
                 0x8B, 0x0D, 0x00, 0x45, 0x00, 0x40, // mov ecx, [0x40004500]
-                0xE8, 0x07, 0x00, 0x00, 0x00, // call leaf
+                0xE8, 0x17, 0x00, 0x00, 0x00, // call leaf
                 0x8B, 0x15, 0x00, 0x45, 0x00, 0x40, // mov edx, [0x40004500]
+                0x85, 0xC9, // test ecx, ecx
+                0x74, 0x0C, // jz skip
+                0x8B, 0x35, 0xFC, 0x6F, 0x00, 0x40, // mov esi, [0x40006FFC]
+                0x89, 0x35, 0x00, 0x71, 0x00, 0x40, // mov [0x40007100], esi
+                0xC3, // skip: ret
+                0x90, // leaf: nop
                 0xC3, // ret
-                0xC3, // leaf: ret
             };
             auto machine = LoadCode(Code);
             constexpr guest::Address Base = 0x40000000;
             BJIT_CHECK(machine.ReserveMemoryAt(Base, 0x10000));
             BJIT_CHECK(machine.CommitMemory(Base, 0x10000));
+            guest::Store<std::uint32_t>(Base + 0x6FFC, 0xA5B6C7D8);
             BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
             const auto stop = Run(machine);
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop && stop->Registers.ECX == 0x12345678 && stop->Registers.EDX == 0x12345678);
+            BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0x7100) == 0xA5B6C7D8);
             std::vector<guest::AddressRange> written;
             BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
-            const std::vector<guest::Address> expected = { Base, Base + 0x2000, Base + 0x3000, Base + 0x4000 };
+            const std::vector<guest::Address> expected = { Base, Base + 0x2000, Base + 0x3000, Base + 0x4000, Base + 0x7000 };
             BJIT_CHECK(PagesOf(written) == expected);
         });
 
