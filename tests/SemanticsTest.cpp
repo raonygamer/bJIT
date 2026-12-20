@@ -228,6 +228,35 @@ namespace bjit::tests
 
         const TestCase Logic("AND, OR, XOR, TEST, NOT, INC and DEC leave i386 results and flags", []
         {
+            Expect("not and after copy", { 0, 0xFF, 0x800001FF, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::eax, x86::ebx);
+                a.not_(x86::eax);
+                a.and_(x86::eax, x86::ecx);
+            }, { { 0x80000100, 0xFF, 0x800001FF, 0 }, 0x84, AllFlags });
+            Expect("not and same register", { 0xFFFFFFFE, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.not_(x86::eax);
+                a.and_(x86::eax, x86::eax);
+            }, { { 1, 0, 0, 0 }, 0, AllFlags });
+            Expect("decrement mask", { 0x80000000, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.dec(x86::eax);
+                a.not_(x86::eax);
+                a.test(x86::eax, x86::eax);
+            }, { { 0x80000000, 0, 0, 0 }, 0x84, AllFlags });
+            Expect("decrement mask with live overflow", { 0x80000000, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.dec(x86::eax);
+                a.not_(x86::eax);
+            }, { { 0x80000000, 0, 0, 0 }, 0x805, AllFlags });
+            Expect("address mask keeps carry", { 0, 16, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.lea(x86::eax, x86::ptr(x86::ebx, -1));
+                a.not_(x86::eax);
+            }, { { 0xFFFFFFF0, 16, 0, 0 }, 1, Carry });
             Expect("and eax, ecx", { 0xF0F0F0F0, 0, 0x0F0F0F0F, 0 }, 0, [](A& a)
             {
                 a.and_(x86::eax, x86::ecx);

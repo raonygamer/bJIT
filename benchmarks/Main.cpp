@@ -435,6 +435,14 @@ namespace bjit::benchmarks
             {
                 ebx = ((ebx & 0x1ffffu) ^ 0x10000u) - 0x10000u - ecx;
             }) },
+                { "fold clear mask", &Program::ClearMask, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = (~ebx & ecx) + edi;
+            }) },
+                { "fold negate mask", &Program::NegateMask, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = ((0u - ebx) & ecx) + edi;
+            }) },
                 { "fold shift xor", &Program::ShiftLogic, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx = ((ebx >> 3) ^ ecx) + ecx;

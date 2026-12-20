@@ -1239,6 +1239,19 @@ namespace bjit::benchmarks
             a.sar(x86::ebx, 15);
             a.sub(x86::ebx, x86::ecx);
         }) });
+        named.push_back({ &program.ClearMask, generator.Kernel([&]
+        {
+            a.not_(x86::ebx);
+            a.and_(x86::ebx, x86::ecx);
+            a.add(x86::ebx, x86::edi);
+        }) });
+        named.push_back({ &program.NegateMask, generator.Kernel([&]
+        {
+            a.dec(x86::ebx);
+            a.not_(x86::ebx);
+            a.and_(x86::ebx, x86::ecx);
+            a.add(x86::ebx, x86::edi);
+        }) });
         named.push_back({ &program.ShiftLogic, generator.Kernel([&]
         {
             a.shr(x86::ebx, 3);

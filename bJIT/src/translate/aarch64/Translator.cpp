@@ -698,6 +698,7 @@ namespace bjit::translate
             Label startLabel;                            ///< Direct entry for a linked loop.
             Label loopBody;                              ///< Re-entry after loading invariant addresses.
             bool returnReady = false;                    ///< The final POP also loaded the return address.
+            std::optional<std::uint8_t> complement;      ///< Source of a mask completed by the next NOT or AND.
             bool pendingMask = false;                    ///< A following AND consumes the subtraction condition.
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
@@ -1867,6 +1868,25 @@ namespace bjit::translate
                 Write(dst, result);
             }
 
+            /// @param input Value before the first instruction.
+            /// @param consumer NOT after a decrement, or AND after NOT.
+            /// @return Whether the second instruction can form the entire mask.
+            bool DeferMask(Gp input, ZydisMnemonic consumer)
+            {
+                if (!block.T2 || block.Debug || index + 1 == decoded.size() || decoded[index].IsBarrier() || decoded[index].Ruled)
+                    return false;
+                const auto& next = decoded[index + 1];
+                const auto& dst = next.Operands[0];
+                const auto& src = next.Operands[1];
+                if (next.IsBarrier() || next.Ruled || next.Instruction.mnemonic != consumer || dst.type != ZYDIS_OPERAND_TYPE_REGISTER ||
+                    dst.reg.value != decoded[index].Operands[0].reg.value)
+                    return false;
+                if (consumer == ZYDIS_MNEMONIC_AND && (src.type != ZYDIS_OPERAND_TYPE_REGISTER || src.reg.value == dst.reg.value))
+                    return false;
+                complement = input.id();
+                return true;
+            }
+
             /// @param op Arithmetic, exchange or bit operation.
             /// @param args Operand pair. The memory address is formed before any writeback.
             void Binary(ZydisMnemonic op, const ZydisDecodedOperand* args)
@@ -1876,6 +1896,23 @@ namespace bjit::translate
                 const unsigned bits = dst.size;
                 const bool mem = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
                 if (multiplyAdd)
+                    return;
+                if (complement)
+                {
+                    const auto input = w(*complement);
+                    complement.reset();
+                    const auto result = Register(dst.reg.value);
+                    if (op == ZYDIS_MNEMONIC_NOT)
+                        a.neg(result, input); // ~(x - 1) == -x
+                    else
+                    {
+                        a.bic(result, Register(src.reg.value), input);
+                        LogicResult(result, 32);
+                    }
+                    return;
+                }
+                if (op == ZYDIS_MNEMONIC_DEC && !flagsLive && !mem && bits == 32 &&
+                    DeferMask(copySource ? w(*copySource) : Register(dst.reg.value), ZYDIS_MNEMONIC_NOT))
                     return;
                 if (pendingMask)
                 {
@@ -1999,7 +2036,11 @@ namespace bjit::translate
                 {
                     const auto reg = Register(dst.reg.value);
                     if (bits == 32)
-                        a.mvn(reg, copySource ? w(*copySource) : reg);
+                    {
+                        const auto input = copySource ? w(*copySource) : reg;
+                        if (!DeferMask(input, ZYDIS_MNEMONIC_AND))
+                            a.mvn(reg, input);
+                    }
                     else
                         a.eor(reg, reg, ((1u << bits) - 1) << ShiftOf(dst.reg.value));
                     return;
@@ -3337,6 +3378,9 @@ namespace bjit::translate
             case ZYDIS_MNEMONIC_LEA:
                 if (dst.size == 32)
                 {
+                    if (inst.address_width == 32 && src.mem.disp.value == -1 && src.mem.base != ZYDIS_REGISTER_NONE &&
+                        src.mem.index == ZYDIS_REGISTER_NONE && DeferMask(Register(src.mem.base), ZYDIS_MNEMONIC_NOT))
+                        return;
                     EffectiveOffset(Register(dst.reg.value), src);
                 }
                 else
