@@ -620,6 +620,20 @@ namespace bjit::benchmarks
             a.movd(x86::eax, x86::xmm1);
             a.xor_(x86::ebx, x86::eax);
         }) });
+        named.push_back({ &program.JoinSelect, generator.Kernel([&]
+        {
+            const Label first = a.new_label();
+            const Label second = a.new_label();
+            a.test(x86::cl, 2);
+            a.jz(first);
+            a.mov(x86::ebx, x86::ecx);
+            a.bind(first);
+            a.cmp(x86::ebx, x86::ecx);
+            a.jbe(second);
+            a.mov(x86::ebx, 123);
+            a.bind(second);
+            a.add(x86::ebx, x86::ecx);
+        }) });
         named.push_back({ &program.GlobalCounter, generator.Kernel([&]
         {
             const auto counter = x86::word_ptr(MicroData + HalfBytes - 32);

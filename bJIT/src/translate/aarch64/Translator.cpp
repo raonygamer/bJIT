@@ -1545,6 +1545,8 @@ namespace bjit::translate
                 const auto& ins = decoded[index];
                 const auto next = ins.GetNextAddress();
                 const auto taken = next + std::uint32_t(args[0].imm.value.s);
+                if (selection && !directBranch)
+                    return; // CSEL at the following MOV consumes the condition.
                 if (loopBranch)
                 {
                     const auto& previous = decoded[loopBranch->Source];
@@ -3513,6 +3515,12 @@ namespace bjit::translate
             case ZYDIS_MNEMONIC_MOV:
             case ZYDIS_MNEMONIC_MOVNTI:
             case ZYDIS_MNEMONIC_MOVZX:
+                if (selection)
+                {
+                    const auto out = Register(dst.reg.value);
+                    a.csel(out, out, Read(src, w8), *selection);
+                    return;
+                }
                 if (copySource)
                     return;
                 switch (vectorScan)
@@ -4096,6 +4104,30 @@ namespace bjit::translate
             return jump == ZYDIS_MNEMONIC_JNP ? odd : arm::negate_cond(odd);
         }
 
+        /// @param producer Comparison whose NZCV reaches the branch.
+        /// @param jump Branch skipping a single register assignment.
+        /// @param live Guest flags read after both paths rejoin.
+        /// @return Condition selecting the original destination value.
+        std::optional<CondCode> KeepCondition(const DecodedInstruction& producer, const ZydisDecodedInstruction& jump, unsigned live)
+        {
+            const auto op = producer.Instruction.mnemonic;
+            if (op == ZYDIS_MNEMONIC_CMP)
+                return SubtractCondition(jump.opcode);
+            if (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS)
+                return FloatCondition(jump.mnemonic);
+            if (op != ZYDIS_MNEMONIC_TEST || live)
+                return std::nullopt;
+            const auto& left = producer.Operands[0];
+            const auto& right = producer.Operands[1];
+            if (right.type != ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                (left.type != ZYDIS_OPERAND_TYPE_REGISTER || left.reg.value != right.reg.value))
+                return std::nullopt;
+            // TST clears carry, so unsigned <= and > reduce to EQ and NE.
+            if (jump.mnemonic == ZYDIS_MNEMONIC_JBE || jump.mnemonic == ZYDIS_MNEMONIC_JNBE)
+                return jump.mnemonic == ZYDIS_MNEMONIC_JBE ? CondCode::kEQ : CondCode::kNE;
+            return SubtractCondition(jump.opcode);
+        }
+
         /// @param block Unmodified guest instruction boundaries.
         /// @param options Includes observer boundaries and the T2 switch.
         /// @return Output flags needed before the next unconditional overwrite.
@@ -4148,7 +4180,8 @@ namespace bjit::translate
                         after[i].Select = after[i - 1].Select = add ? CondCode::kCS : CondCode::kCC;
                     }
                 }
-                if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && block[i - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_MOV)
+                if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && block[i - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_MOV &&
+                    (i < 2 || !aarch64::SkipsAssignment(block[i - 2], block[i - 1])))
                 {
                     if (const auto input = CopyInput(block[i - 1], ins, live))
                         after[i - 1].CopySource = after[i].CopySource = input;
@@ -4191,6 +4224,17 @@ namespace bjit::translate
                     {
                         const auto& producer = block[*source];
                         const auto op = producer.Instruction.mnemonic;
+                        if (options.T2 && i + 1 < block.size() && aarch64::SkipsAssignment(ins, block[i + 1]))
+                        {
+                            if (const auto keep = KeepCondition(producer, instruction, live))
+                            {
+                                // Both paths reach the same continuation, so only
+                                // its actual flag reads survive the assignment.
+                                after[*source].Select = after[i].Select = after[i + 1].Select = keep;
+                                after[i].Live = live;
+                                continue;
+                            }
+                        }
                         if (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS)
                         {
                             // Packing the guest flags leaves FCMP's NZCV intact.

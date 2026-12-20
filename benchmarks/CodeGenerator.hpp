@@ -36,6 +36,7 @@ namespace bjit::benchmarks
         guest::Address ByteCompare = 0;      ///< Compare byte fields and read both low-nibble borrows.
         guest::Address ClearSelect = 0;      ///< Materialize Boolean values from register comparisons.
         guest::Address ShuffleAxes = 0;      ///< Rotate two XYZ vectors in opposite directions.
+        guest::Address JoinSelect = 0;       ///< Select a new accumulator across two short forward branches.
         guest::Address GlobalCounter = 0;    ///< Increment and reload a 16-bit global.
         guest::Address FieldOffsets = 0;     ///< A chain of LEAs with large signed displacements.
         guest::Address TableOffsets = 0;     ///< Indexed loads from a constant table.

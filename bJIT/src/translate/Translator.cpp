@@ -135,7 +135,9 @@ namespace bjit::translate
         bool undecodable = false;
         guest::Address address = entry;
 #if defined(__aarch64__)
-        std::uint64_t limit = std::uint64_t{ 1 } << 32;
+        constexpr auto unlimited = std::uint64_t{ 1 } << 32;
+        std::uint64_t limit = unlimited;
+        bool firstBranch = false;
 #endif
         while (count < MaxBlockInstructions)
         {
@@ -163,12 +165,19 @@ namespace bjit::translate
             // Keep the common fallthrough in this block. Stop at the first join
             // or back edge so loops still pass through interruptible links.
             if (address >= limit)
-                break;
+            {
+                // A conditional assignment can continue straight through
+                // the join. Never cross an earlier outstanding target.
+                if (!firstBranch || !aarch64::SkipsAssignment(decoded[count - 2], instruction))
+                    break;
+                limit = unlimited;
+            }
             if (follow && count > 1 && instruction.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
             {
                 const auto& target = instruction.Operands[0];
                 if (target.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && target.imm.is_relative && target.imm.value.s > 0 && aarch64::BranchSource(std::span(decoded).first(count)))
                 {
+                    firstBranch = limit == unlimited;
                     limit = std::min(limit, std::uint64_t(address) + target.imm.value.s);
                     continue;
                 }

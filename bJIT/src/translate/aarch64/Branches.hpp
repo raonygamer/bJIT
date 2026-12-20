@@ -28,6 +28,24 @@ namespace bjit::translate::aarch64
         }
     }
 
+    /// @param jump Conditional branch immediately preceding the move.
+    /// @param move Candidate for CSEL. Neither input may fault when skipped.
+    /// @return Whether the two paths rejoin after a single word assignment.
+    inline bool SkipsAssignment(const DecodedInstruction& jump, const DecodedInstruction& move)
+    {
+        if (jump.Instruction.meta.category != ZYDIS_CATEGORY_COND_BR || move.Instruction.mnemonic != ZYDIS_MNEMONIC_MOV ||
+            jump.IsBarrier() || jump.Ruled || move.IsBarrier() || move.Ruled || move.Rewritten ||
+            jump.GetNextAddress() != move.Address || jump.Operands[0].imm.value.s != move.Instruction.length)
+            return false;
+        const auto& dst = move.Operands[0];
+        const auto& src = move.Operands[1];
+        const auto word = [](const ZydisDecodedOperand& arg)
+        {
+            return arg.type == ZYDIS_OPERAND_TYPE_REGISTER && arg.reg.value >= ZYDIS_REGISTER_EAX && arg.reg.value <= ZYDIS_REGISTER_EDI;
+        };
+        return word(dst) && (word(src) || src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE);
+    }
+
     /// @param prefix Instructions through the conditional jump.
     /// @return The comparison whose result the jump can consume.
     inline std::optional<std::size_t> BranchSource(std::span<const DecodedInstruction> prefix)

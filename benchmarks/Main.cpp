@@ -241,6 +241,14 @@ namespace bjit::benchmarks
                 const auto value = ebx ^ ecx;
                 ebx = (ebx + value) ^ value;
             }) },
+                { "join select", &Program::JoinSelect, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                if (ecx & 2)
+                    ebx = ecx;
+                if (ebx > ecx)
+                    ebx = 123;
+                ebx += ecx;
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;

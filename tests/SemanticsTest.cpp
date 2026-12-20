@@ -1654,6 +1654,37 @@ namespace bjit::tests
             }, { { 0x7fffffff, 1, 0, 0 }, 0, AllFlags });
         });
 
+        const TestCase ConditionalAssignments("A short branch can select a register and keep flags observed at the join", []
+        {
+            Expect("signed select and overwrite", { 3, 7, 0, 0 }, 0, [](A& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::eax, x86::eax);
+                a.jle(done);
+                a.mov(x86::ebx, x86::eax);
+                a.bind(done);
+                a.add(x86::ebx, 2);
+            }, { { 3, 5, 0, 0 }, 4, AllFlags });
+            Expect("bit test skips copy before add", { 0, 7, 0, 0 }, 0, [](A& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::ah, 4);
+                a.jz(done);
+                a.mov(x86::ebx, x86::eax);
+                a.bind(done);
+                a.add(x86::ebx, 2);
+            }, { { 0, 9, 0, 0 }, 4, AllFlags });
+            Expect("carry survives conditional assignment", { 0, 7, 0, 0 }, 0, [](A& a)
+            {
+                const auto done = a.new_label();
+                a.cmp(x86::eax, 1);
+                a.jb(done);
+                a.mov(x86::ebx, 123);
+                a.bind(done);
+                a.setb(x86::dl);
+            }, { { 0, 7, 0, 1 }, 0x95, AllFlags | 16 });
+        });
+
         const TestCase Conditions("Conditions read the flags as the i386 does", []
         {
             // SETcc for each condition after a CMP, into the bytes of EBX and EDX.
