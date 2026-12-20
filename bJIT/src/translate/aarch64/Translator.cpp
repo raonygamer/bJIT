@@ -416,6 +416,9 @@ namespace bjit::translate
                 {
                     const auto start = Position();
                     a.bind(returnMiss);
+                    // Only a retired check can publish an invalidation. Pair
+                    // its release store with an acquire before reading the table.
+                    a.dmb(Predicate::DB::kISHLD);
                     LookUp(a);
                     Span(start, CodePart::IndirectLookup);
                 }
@@ -424,6 +427,8 @@ namespace bjit::translate
                 {
                     a.bind(check.Slot);
                     block.ReturnChecks.push_back({ Position(), guest::ThreadExitAddress + 1 });
+                    a.embed_uint32(check.Expected);
+                    a.bind(check.Original);
                     a.embed_uint32(check.Expected);
                 }
                 for (const auto& link : links)
@@ -572,6 +577,7 @@ namespace bjit::translate
             struct Check
             {
                 Label Slot;              ///< Expected guest address.
+                Label Original;          ///< Immutable guest return address.
                 guest::Address Expected; ///< Fallthrough.
             };
 
@@ -1060,7 +1066,10 @@ namespace bjit::translate
                 {
                     LoadTarget(op);
                 }
-                a.mov(w8, next);
+                // Retirement changes the return check but never the address
+                // that an in-flight call must push onto the guest stack.
+                const auto original = a.new_label();
+                a.ldr(w8, ptr(original));
                 Push(w8);
                 Flush();
                 // BLR supplies this call's continuation. Only the previous
@@ -1081,9 +1090,10 @@ namespace bjit::translate
                 if (checks.empty())
                     returnMiss = a.new_label();
                 const Label slot = a.new_label();
-                checks.push_back({ slot, next });
-                a.adr(x16, slot);
-                a.ldar(w16, ptr(x16));
+                checks.push_back({ slot, original, next });
+                // The aligned check is either the original fallthrough or
+                // the retirement sentinel. A match publishes no new state.
+                a.ldr(w16, ptr(slot));
                 a.cmp(Target, w16);
                 a.b_ne(returnMiss);
                 Span(start, CodePart::ReturnCheck);
