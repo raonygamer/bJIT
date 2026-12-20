@@ -425,7 +425,7 @@ namespace bjit::translate
                 // X17 is available between transfers. A call, hook or rule
                 // can overwrite it before the next guest instruction.
                 if (at && (EndsBlock(decoded[at - 1].Instruction) || decoded[at - 1].IsBarrier() || decoded[at - 1].Ruled))
-                    globalPage.reset();
+                    globalAddress.reset();
                 marks = plan;
                 rewrite = action;
                 flagsLive = live.Live;
@@ -550,7 +550,7 @@ namespace bjit::translate
             bool based;                                  ///< Addressing mode.
             bool record;                                 ///< Emit profiling metadata.
             bool inRule = false;                         ///< A rule owns the packed flags until its next exit.
-            std::optional<std::uint32_t> globalPage;     ///< Absolute guest page currently in X17.
+            std::optional<std::uint32_t> globalAddress;  ///< Absolute address currently in X17.
             bool framePointer = false;                   ///< EBP still contains a known stack address.
             bool ended = false;                          ///< No fallthrough remains.
             unsigned index = 0;                          ///< Current guest instruction.
@@ -634,6 +634,24 @@ namespace bjit::translate
                 }
             }
 
+            /// @param page Absolute guest address used as a base. Its low
+            /// word remains the guest offset even with arena relocation.
+            void GlobalBase(std::uint32_t page)
+            {
+                if (globalAddress != page)
+                {
+                    if (arm::Utils::is_add_sub_imm(page))
+                        a.add(Target.x(), Base, page);
+                    else
+                    {
+                        a.mov(Target, page);
+                        if (based)
+                            a.add(Target.x(), Base, Target.x());
+                    }
+                    globalAddress = page;
+                }
+            }
+
             /// Forms the wrapped i386 offset, before segment and arena relocation.
             /// @param out Destination word, possibly one of the input registers.
             /// @param op Guest memory operand.
@@ -643,7 +661,27 @@ namespace bjit::translate
                 Gp base = Register(m.base);
                 if (m.index != ZYDIS_REGISTER_NONE)
                 {
-                    a.add(out, base, Register(m.index), lsl(std::countr_zero(std::max(1u, unsigned(m.scale)))));
+                    const auto shift = lsl(std::countr_zero(std::max(1u, unsigned(m.scale))));
+                    if (base.is_zr() && m.disp.value && decoded[index].Instruction.address_width == 32)
+                    {
+                        // [index * scale + constant] fits a shifted ADD. Keep
+                        // the addition in W registers for guest wraparound.
+                        const auto displacement = std::uint32_t(m.disp.value);
+                        const auto& ins = decoded[index];
+                        if (block.T2 && !block.Debug && !ins.IsBarrier() && !ins.Ruled && (!based || arm::Utils::is_add_sub_imm(displacement)))
+                        {
+                            GlobalBase(displacement);
+                            base = Target;
+                        }
+                        else
+                        {
+                            a.mov(w14, displacement);
+                            base = w14;
+                        }
+                        a.add(out, base, Register(m.index), shift);
+                        return;
+                    }
+                    a.add(out, base, Register(m.index), shift);
                     base = out;
                 }
                 Offset(out, base, static_cast<std::int32_t>(m.disp.value));
@@ -693,18 +731,7 @@ namespace bjit::translate
                     !FitsOffset(offset, op.size / 8) || offset + op.size / 8 > mask + 1)
                     return Memory(op);
 
-                if (globalPage != page)
-                {
-                    if (arm::Utils::is_add_sub_imm(page))
-                        a.add(Target.x(), Base, page);
-                    else
-                    {
-                        a.mov(Target, page);
-                        if (based)
-                            a.add(Target.x(), Base, Target.x());
-                    }
-                    globalPage = page;
-                }
+                GlobalBase(page);
                 return ptr(Target.x(), offset);
             }
 
@@ -783,7 +810,10 @@ namespace bjit::translate
                     bytes = marks.Size;
                 }
                 MarkPage(offset);
-                if (bytes > 1 && !(marks.Mark == WritePlan::Kind::Own && decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS))
+                // Naturally aligned array entries cannot span two pages.
+                const bool aligned = op.mem.base == ZYDIS_REGISTER_NONE && op.mem.segment != ZYDIS_REGISTER_FS && std::has_single_bit(bytes) &&
+                                     op.mem.scale >= bytes && (op.mem.disp.value & (bytes - 1)) == 0;
+                if (bytes > 1 && !(marks.Mark == WritePlan::Kind::Own && (aligned || decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS)))
                 {
                     a.add(w13, offset, bytes - 1);
                     offset = w13;

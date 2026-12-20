@@ -488,6 +488,32 @@ namespace bjit::tests
             BJIT_CHECK(machine.TrackWrites(0x60010000, 0x1000).error().Code == ErrorCode::NotFound);
         });
 
+        const TestCase IndexedMarks("Scaled absolute addresses wrap and mark all pages touched by an element", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xBE, 0xFF, 0x03, 0x00, 0xC0, // mov esi, 0xC00003FF
+                0xB8, 0x78, 0x56, 0x34, 0x12, // mov eax, 0x12345678
+                0x89, 0x04, 0xB5, 0x00, 0x10, 0x00, 0x40, // mov [esi*4+0x40001000], eax
+                0x8B, 0x0C, 0xB5, 0x00, 0x10, 0x00, 0x40, // mov ecx, [esi*4+0x40001000]
+                0x89, 0x04, 0xB5, 0x02, 0x30, 0x00, 0x40, // mov [esi*4+0x40003002], eax
+                0x89, 0x04, 0x75, 0x00, 0x58, 0x00, 0xC0, // mov [esi*2+0xC0005800], eax
+                0x8D, 0x34, 0xB5, 0x00, 0x10, 0x00, 0x40, // lea esi, [esi*4+0x40001000]
+                0xC3, // ret
+            };
+            auto machine = LoadCode(Code);
+            constexpr guest::Address Base = 0x40000000;
+            BJIT_CHECK(machine.ReserveMemoryAt(Base, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base, 0x10000));
+            BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
+            const auto stop = Run(machine);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Registers.ECX == 0x12345678 && stop->Registers.ESI == Base + 0x1FFC);
+            std::vector<guest::AddressRange> written;
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
+            const std::vector<guest::Address> expected = { Base + 0x1000, Base + 0x3000, Base + 0x4000, Base + 0x5000, Base + 0x6000 };
+            BJIT_CHECK(PagesOf(written) == expected);
+        });
+
         const TestCase AbsoluteMarks("Absolute accesses mark exact pages and reload the page base after a call", []
         {
             constexpr std::uint8_t Code[] = {
