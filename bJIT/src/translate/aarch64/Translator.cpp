@@ -1052,11 +1052,15 @@ namespace bjit::translate
                         return based ? ptr(Base, base) : ptr(base);
                     if (!based && FitsOffset(m.disp.value, op.size / 8))
                     {
-                        // A store issuing its own marks needs the exact
-                        // offset, including any carry across a page.
                         const bool frame = m.base == ZYDIS_REGISTER_EBP && framePointer;
                         const bool field = directFields && m.disp.value > 0 && std::uint64_t(m.disp.value) < guest::Arena::FieldLimit;
-                        if (m.base == ZYDIS_REGISTER_ESP || ((field || frame) && (!store || marks.Mark == WritePlan::Kind::Later)))
+                        // When the span starts at the base, Mark already
+                        // has its address. For one positive field, postpone
+                        // the exact address until the region needs marking.
+                        const bool span = marks.Mark == WritePlan::Kind::Span && marks.First == 0;
+                        const bool near = marks.Mark == WritePlan::Kind::Own && m.disp.value > 0 &&
+                                          std::uint64_t(m.disp.value) + op.size / 8 <= (1u << guest::WriteMarks::PageShift);
+                        if (m.base == ZYDIS_REGISTER_ESP || ((field || frame) && (!store || marks.Mark == WritePlan::Kind::Later || span || near)))
                             return ptr(base, m.disp.value);
                     }
                 }
@@ -1098,13 +1102,14 @@ namespace bjit::translate
                     Span(start, CodePart::WriteMarks);
                     return;
                 }
-                Mark(op, address.has_index() ? w(address.index_id()) : x(address.base_id()));
+                Mark(op, address.has_index() ? w(address.index_id()) : x(address.base_id()), std::uint32_t(address.offset()));
             }
 
             /// @param offset A zero-extended guest offset (W) or a host address
             /// (X) whose upper word can contain the arena base.
             /// @param bytes Length of a span, or one if only the first page needs a mark.
-            void MarkPage(Gp offset, unsigned bytes = 1)
+            /// @param field Positive field offset with field + bytes at most one guest page.
+            void MarkPage(Gp offset, unsigned bytes = 1, unsigned field = 0)
             {
                 // Most object stores miss bRunner's physical-memory watch.
                 // The top three bits select a hint at Pages[-1 - region].
@@ -1113,6 +1118,11 @@ namespace bjit::translate
                 a.mvn(w14, offset.w(), lsr(guest::WriteMarks::RegionShift));
                 a.ldrb(w14, ptr(Pages, w14, sxtw(0)));
                 a.cbz(w14, done);
+                if (field)
+                {
+                    a.add(w13, offset.w(), field);
+                    offset = w13;
+                }
                 a.lsr(w14, offset.w(), guest::WriteMarks::PageShift);
                 if (bytes > 1)
                 {
@@ -1131,7 +1141,8 @@ namespace bjit::translate
             /// Publishes both ends of a guest write after the data store.
             /// @param op Original memory operand.
             /// @param offset Guest offset (W) or relocated address (X), as in MarkPage.
-            void Mark(const ZydisDecodedOperand& op, Gp offset = x13)
+            /// @param field Encoded displacement of a single direct field store.
+            void Mark(const ZydisDecodedOperand& op, Gp offset = x13, unsigned field = 0)
             {
                 if (op.mem.base == ZYDIS_REGISTER_ESP || marks.Mark == WritePlan::Kind::Later)
                 {
@@ -1152,13 +1163,14 @@ namespace bjit::translate
                         offset = w13;
                     }
                     bytes = marks.Size;
+                    field = 0;
                 }
                 // Naturally aligned array entries cannot span two pages.
                 const bool aligned = op.mem.base == ZYDIS_REGISTER_NONE && op.mem.segment != ZYDIS_REGISTER_FS && std::has_single_bit(bytes) &&
                                      op.mem.scale >= bytes && (op.mem.disp.value & (bytes - 1)) == 0;
                 if (marks.Mark == WritePlan::Kind::Own && (aligned || decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS))
                     bytes = 1;
-                MarkPage(offset, bytes);
+                MarkPage(offset, bytes, field);
                 Span(start, CodePart::WriteMarks);
             }
 

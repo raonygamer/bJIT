@@ -623,6 +623,34 @@ namespace bjit::tests
             BJIT_CHECK(PagesOf(written) == expected);
         });
 
+        const TestCase FieldMarks("Direct field stores mark the effective address across page and region boundaries", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x8B, 0x44, 0x24, 0x04, // mov eax, [esp+4]
+                0x89, 0x80, 0xFC, 0x0F, 0, 0, // mov [eax+0xFFC], eax
+                0xC3, // ret
+            };
+            auto machine = LoadCode(Code);
+            constexpr guest::Address Base = 0x80000000;
+            BJIT_CHECK(machine.ReserveMemoryAt(Base - 0x10000, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base - 0x10000, 0x10000));
+            BJIT_CHECK(machine.ReserveMemoryAt(Base, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base, 0x10000));
+            BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
+            for (const guest::Address target : { Base, Base + 0x1FFE, Base + 0x3000 })
+            {
+                const std::uint32_t args[] = { target - 0xFFC };
+                BJIT_CHECK(machine.Call(SyntheticXBE::TextAddress, args).Status == guest::CallStatus::Returned);
+                BJIT_CHECK(guest::Load<std::uint32_t>(target) == args[0]);
+                std::vector<guest::AddressRange> written;
+                BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
+                std::vector<guest::Address> expected{ target & ~0xFFFu };
+                if (target == Base + 0x1FFE)
+                    expected.push_back(Base + 0x2000);
+                BJIT_CHECK(PagesOf(written) == expected);
+            }
+        });
+
         const TestCase VectorMarks("Aligned vector stores mark one page and unaligned stores and groups can mark two", []
         {
             constexpr std::uint8_t Code[] = {
