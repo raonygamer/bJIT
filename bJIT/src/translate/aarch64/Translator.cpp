@@ -184,6 +184,7 @@ namespace bjit::translate
         {
             std::optional<CondCode> Select; ///< Subtraction feeding a conditional operation.
             std::optional<CondCode> Loop;   ///< Condition on the block's own back edge.
+            bool BitBranch;                 ///< A single tested bit feeds TBZ or TBNZ.
             bool SaveResult;                ///< Keep a comparison across intervening instructions.
             unsigned Live;                  ///< Output flags needed in guest registers.
             std::optional<CondCode> Branch; ///< A jump using the preceding comparison directly.
@@ -350,7 +351,10 @@ namespace bjit::translate
                 {
                     a.bind(exit.Slot);
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
-                    StoreResult(exit.Value, exit.Width, true);
+                    if (exit.Constant)
+                        a.mov(FlagResult.x(), std::uint64_t(exit.Constant) * 0x100000001ULL);
+                    else
+                        StoreResult(exit.Value, exit.Width, true);
                     Direct(exit.Address, false);
                 }
                 for (const auto& exit : floatExits)
@@ -412,6 +416,7 @@ namespace bjit::translate
                 rewrite = action;
                 flagsLive = live.Live;
                 directBranch = live.Branch;
+                bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
                 loopCondition = live.Loop;
                 selection = live.Select;
@@ -493,6 +498,7 @@ namespace bjit::translate
                 guest::Address Address; ///< Guest destination.
                 Gp Value;               ///< Original test value.
                 unsigned Width;         ///< Tested width.
+                std::uint32_t Constant; ///< Sign-extended bit mask for a TBNZ exit, otherwise zero.
             };
 
             /// A guest continuation which may be invalidated.
@@ -531,6 +537,9 @@ namespace bjit::translate
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<CondCode> loopCondition;       ///< Native back edge.
+            bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
+            unsigned testedBit = 0;                      ///< Bit in the containing register.
+            std::uint32_t bitResult = 0;                 ///< Sign-extended result on the taken TBNZ path.
             bool saveResult = false;                     ///< The result must survive guest moves.
             unsigned comparisonWidth = 0;                ///< TEST operand width.
             std::vector<TestExit> nonzeroExits;          ///< Taken TEST/JNZ paths.
@@ -1149,15 +1158,20 @@ namespace bjit::translate
                     if (*directBranch == CondCode::kNE)
                     {
                         const auto target = a.new_label();
-                        nonzeroExits.push_back({ target, taken, comparison, comparisonWidth });
-                        a.cbnz(comparison, target);
+                        nonzeroExits.push_back({ target, taken, comparison, comparisonWidth, bitBranch ? bitResult : 0 });
+                        if (bitBranch)
+                            a.tbnz(comparison, testedBit, target);
+                        else
+                            a.cbnz(comparison, target);
                         return;
                     }
                     const bool equal = *directBranch == CondCode::kEQ;
                     auto& exits = equal ? equalExits : floatExits;
                     const auto exit = std::ranges::find(exits, taken, &Link::Address);
                     const Label target = exit == exits.end() ? exits.emplace_back(a.new_label(), taken).Slot : exit->Slot;
-                    if (equal)
+                    if (bitBranch)
+                        a.tbz(comparison, testedBit, target);
+                    else if (equal)
                         a.cbz(comparison, target);
                     else
                         a.b(*directBranch, target);
@@ -1371,6 +1385,14 @@ namespace bjit::translate
                 const bool logic = op == ZYDIS_MNEMONIC_AND || op == ZYDIS_MNEMONIC_OR || op == ZYDIS_MNEMONIC_XOR || op == ZYDIS_MNEMONIC_TEST;
                 const bool selfTest = op == ZYDIS_MNEMONIC_TEST && !mem && src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value == dst.reg.value;
                 const std::uint32_t logicalMask = logic && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) & (0xffffffffu >> (32 - bits)) : 0;
+                if (bitBranch)
+                {
+                    comparison = mem ? Read(dst, w8) : Register(dst.reg.value);
+                    comparisonWidth = bits;
+                    testedBit = std::countr_zero(logicalMask) + (mem ? 0 : ShiftOf(dst.reg.value));
+                    bitResult = logicalMask == (1u << (bits - 1)) ? 0u - logicalMask : logicalMask;
+                    return;
+                }
                 const bool mask = logicalMask && arm::Utils::is_logical_imm(logicalMask, 32);
                 const bool atomic = mem && (op == ZYDIS_MNEMONIC_XCHG || (decoded[index].Instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK));
                 const bool bit = op == ZYDIS_MNEMONIC_BT || op == ZYDIS_MNEMONIC_BTC || op == ZYDIS_MNEMONIC_BTS || op == ZYDIS_MNEMONIC_BTR;
@@ -2460,10 +2482,12 @@ namespace bjit::translate
             const bool debug = options.Debug;
             std::array<FlagPlan, Translator::MaxBlockInstructions> after{};
             unsigned live = ArithmeticFlags;
+            bool ruledTail = false;
             for (auto i = block.size(); i-- > 0;)
             {
                 const auto& ins = block[i];
                 const auto& instruction = ins.Instruction;
+                ruledTail |= ins.Ruled;
                 // CMP already produces the conditions needed for a following
                 // selection. Keep any flags observed after that selection.
                 const auto category = instruction.meta.category;
@@ -2499,7 +2523,15 @@ namespace bjit::translate
                     else if (const auto source = aarch64::IntegerComparison(block.first(i + 1)))
                     {
                         after[i].Branch = instruction.mnemonic == ZYDIS_MNEMONIC_JZ ? CondCode::kEQ : CondCode::kNE;
-                        after[*source].SaveResult = SaveComparison(block.subspan(*source, i - *source));
+                        auto& test = after[*source];
+                        test.SaveResult = SaveComparison(block.subspan(*source, i - *source));
+                        // A ruled tail can contain arbitrary amounts of code,
+                        // beyond the short displacement of a bit branch.
+                        const auto& producer = block[*source];
+                        const auto& mask = producer.Operands[1];
+                        if (!test.SaveResult && !ruledTail && producer.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && mask.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                            std::has_single_bit(std::uint32_t(mask.imm.value.u) & (0xffffffffu >> (32 - producer.Operands[0].size))))
+                            test.BitBranch = after[i].BitBranch = true;
                     }
                 }
                 if (debug || ins.Ruled || EndsBlock(instruction))

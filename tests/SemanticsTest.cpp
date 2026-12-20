@@ -561,6 +561,31 @@ namespace bjit::tests
             Expect("scheduled fallthrough", { 2, 0, 0, 0 }, 0, check, { { 1, 0, 1, 1 }, 0, AllFlags });
         });
 
+        const TestCase BitBranches("Single bit guards recover sign, parity and zero on taken exits", []
+        {
+            const auto guard = [](A& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::ah, 0x80);
+                a.jnz(done);
+                a.test(x86::byte_ptr(Buffer), 2);
+                a.jz(done);
+                a.test(x86::edx, 0x80000000);
+                a.mov(x86::ecx, 1);
+                a.jnz(done);
+                a.test(x86::eax, 8);
+                a.mov(x86::al, 0);
+                a.jnz(done);
+                a.add(x86::ebx, 1);
+                a.bind(done);
+            };
+            Expect("negative high byte", { 0x8000, 0, 0, 0 }, 2, guard, { { 0x8000, 0, 0, 0 }, 0x80, AllFlags, 2 });
+            Expect("zero memory bit", { 0x80, 0, 0, 0 }, 1, guard, { { 0x80, 0, 0, 0 }, 0x44, AllFlags, 1 });
+            Expect("word sign", { 0, 0, 0, 0x80000000 }, 2, guard, { { 0, 0, 1, 0x80000000 }, 0x84, AllFlags, 2 });
+            Expect("overwritten bit", { 8, 0, 0, 0 }, 2, guard, { { 0, 0, 1, 0 }, 0, AllFlags, 2 });
+            Expect("fallthrough", { 0, 0, 0, 0 }, 2, guard, { { 0, 1, 1, 0 }, 0, AllFlags, 2 });
+        });
+
         const TestCase ComparisonLoops("Linked signed and unsigned loops preserve comparison flags on exit", []
         {
             Expect("signed loop", { 0xffffffc0, 0, 0, 0 }, 0, [](x86::Assembler& a)
