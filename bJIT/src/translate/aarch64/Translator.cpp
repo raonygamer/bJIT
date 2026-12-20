@@ -778,19 +778,20 @@ namespace bjit::translate
                 if (address.base_id() == Target.id() && marks.Mark == WritePlan::Kind::Own)
                 {
                     const auto start = Position();
-                    MarkPage(Target);
+                    MarkPage(Target.x());
                     Span(start, CodePart::WriteMarks);
                     return;
                 }
-                Mark(op, w(address.has_index() ? address.index_id() : address.base_id()));
+                Mark(op, address.has_index() ? w(address.index_id()) : x(address.base_id()));
             }
 
-            /// @param offset A guest address, possibly relocated in the upper word.
+            /// @param offset A zero-extended guest offset (W) or a host address
+            /// (X) whose upper word can contain the arena base.
             void MarkPage(Gp offset)
             {
-                if (based)
+                if (based && offset.is_gp64())
                 {
-                    a.lsr(w14, offset, guest::WriteMarks::PageShift);
+                    a.lsr(w14, offset.w(), guest::WriteMarks::PageShift);
                     a.add(x14, Pages, x14);
                 }
                 else
@@ -801,8 +802,8 @@ namespace bjit::translate
 
             /// Marks both ends of a write using release stores.
             /// @param op Original memory operand.
-            /// @param offset Guest offset, possibly still in its guest register.
-            void Mark(const ZydisDecodedOperand& op, Gp offset = w13)
+            /// @param offset Guest offset (W) or relocated address (X), as in MarkPage.
+            void Mark(const ZydisDecodedOperand& op, Gp offset = x13)
             {
                 if (op.mem.base == ZYDIS_REGISTER_ESP || marks.Mark == WritePlan::Kind::Later)
                 {
@@ -812,8 +813,12 @@ namespace bjit::translate
                 unsigned bytes = op.size / 8;
                 if (marks.Mark == WritePlan::Kind::Span)
                 {
-                    Offset(w13, offset, std::int32_t(std::uint32_t(marks.First) - std::uint32_t(op.mem.disp.value)));
-                    offset = w13;
+                    const auto delta = std::uint32_t(marks.First) - std::uint32_t(op.mem.disp.value);
+                    if (delta)
+                    {
+                        Offset(w13, offset.w(), std::int32_t(delta));
+                        offset = w13;
+                    }
                     bytes = marks.Size;
                 }
                 MarkPage(offset);
@@ -822,9 +827,8 @@ namespace bjit::translate
                                      op.mem.scale >= bytes && (op.mem.disp.value & (bytes - 1)) == 0;
                 if (bytes > 1 && !(marks.Mark == WritePlan::Kind::Own && (aligned || decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS)))
                 {
-                    a.add(w13, offset, bytes - 1);
-                    offset = w13;
-                    MarkPage(offset);
+                    a.add(w13, offset.w(), bytes - 1);
+                    MarkPage(w13);
                 }
                 Span(start, CodePart::WriteMarks);
             }
@@ -2222,9 +2226,8 @@ namespace bjit::translate
                 }
                 if (store || copy)
                 {
-                    a.add(x13, Base, x7);
-                    Store(w8, ptr(x13), bits);
-                    Mark(ins.Operands[0]);
+                    Store(w8, ptr(Base, x7), bits);
+                    Mark(ins.Operands[0], w7);
                 }
                 if (compare || scan)
                 {
