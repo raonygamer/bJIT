@@ -676,6 +676,31 @@ namespace bjit::benchmarks
             a.pop(x86::eax);
             a.add(x86::ebx, x86::edx);
         }) });
+        {
+            const auto entry = a.new_label();
+            const auto loop = a.new_label();
+            const auto nodes = std::array{ a.new_label(), a.new_label(), a.new_label(), a.new_label() };
+            for (unsigned i = 0; i < nodes.size(); ++i)
+            {
+                a.align(AlignMode::kData, 16);
+                a.bind(nodes[i]);
+                a.embed_uint32(i);
+                a.embed_uint32(i + 1);
+                a.embed_uint32(0);
+                a.embed_label(nodes[(i + 1) % nodes.size()], 4);
+            }
+            named.push_back({ &program.FieldChain, entry });
+            a.align(AlignMode::kCode, 16);
+            a.bind(entry);
+            generator.Enter();
+            a.lea(x86::edx, x86::ptr(nodes.front()));
+            a.bind(loop);
+            a.add(x86::ebx, x86::dword_ptr(x86::edx, 4));
+            a.mov(x86::edx, x86::dword_ptr(x86::edx, 12));
+            a.dec(x86::ecx);
+            a.jnz(loop);
+            generator.Leave();
+        }
         named.push_back({ &program.GlobalCounter, generator.Kernel([&]
         {
             const auto counter = x86::word_ptr(MicroData + HalfBytes - 32);

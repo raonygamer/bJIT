@@ -273,6 +273,25 @@ namespace bjit::tests
             BJIT_CHECK(stop->FaultAddress == 0x80000004);
         });
 
+        const TestCase WrappedField("A field wrapping into the null page faults at its guest address", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB8, 0xF8, 0xFF, 0xFF, 0xFF, // mov eax, -8
+                0x8B, 0x40, 0x0C,             // mov eax, [eax+12]
+                0xC3,                         // ret
+            };
+            const auto stop = Run(Code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == guest::StopReason::Fault);
+            BJIT_CHECK(stop->Fault == guest::FaultKind::AccessViolation);
+            BJIT_CHECK(stop->Registers.EIP == SyntheticXBE::TextAddress + 5);
+            BJIT_CHECK(stop->Registers.EAX == 0xfffffff8);
+            BJIT_CHECK(stop->FaultAddress == 4);
+        });
+
         const TestCase Unsupported("Unsupported instructions stop before they run", []
         {
             constexpr std::uint8_t Code[] = {

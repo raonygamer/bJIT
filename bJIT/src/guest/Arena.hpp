@@ -51,6 +51,15 @@ namespace bjit::guest
         /// @return Whether guest memory uses based addressing.
         static bool IsBased() noexcept;
 
+#if defined(__aarch64__)
+        /// First valid address for BLACK fields, matching bKRNL's UserBase.
+        static constexpr std::size_t FieldLimit = 0x10000;
+
+        /// @return Whether the process owns an inaccessible FieldLimit bytes
+        /// immediately above 4 GB for direct identity-addressed field loads.
+        static bool HasIdentityGuard() noexcept;
+#endif
+
         /// Claims a range for a reservation, deciding automatic addressing as identity when
         /// nothing has decided it.
         ///

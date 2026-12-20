@@ -1,6 +1,7 @@
 #include "translate/Translator.hpp"
 
 #include "execute/BindingTable.hpp"
+#include "guest/Arena.hpp"
 #include "magnum/StackForwarding.hpp"
 #include "translate/EncodingErrors.hpp"
 #include "translate/WatchTable.hpp"
@@ -242,6 +243,7 @@ namespace bjit::translate
                 decoded(instructions),
                 exitStub(exitAddress),
                 based(hasBase),
+                directFields(!hasBase && block.T2 && !block.Debug && guest::Arena::HasIdentityGuard()),
                 record(profiling)
             {
                 startLabel = a.new_label();
@@ -694,6 +696,7 @@ namespace bjit::translate
             std::span<const DecodedInstruction> decoded; ///< Original instruction locations.
             void* exitStub;                              ///< Unlinked dispatcher target.
             bool based;                                  ///< Addressing mode.
+            bool directFields;                           ///< Short identity offsets above 4 GB hit a guard.
             bool record;                                 ///< Emit profiling metadata.
             bool inRule = false;                         ///< A rule owns the packed flags until its next exit.
             std::optional<std::uint32_t> globalAddress;  ///< Absolute address currently in X17.
@@ -966,8 +969,9 @@ namespace bjit::translate
             /// @param op Operand accessed by a single load or store.
             /// @param store Whether the access needs a write mark.
             /// @return A direct address where possible, otherwise a wrapped offset in W13.
-            /// @note Nonzero displacements require a constant or known stack base.
-            /// Other guest pointers may wrap even on identity mappings.
+            /// @note A positive field displacement below 64 KB can only
+            /// wrap into the area below bKRNL's UserBase. BLACK has no data
+            /// there. Require a guard above 4 GB so these accesses still fault.
             Mem Access(const ZydisDecodedOperand& op, bool store = false)
             {
                 const auto& m = op.mem;
@@ -978,9 +982,15 @@ namespace bjit::translate
                     const Gp base = Register(m.base).x();
                     if (!m.disp.value)
                         return based ? ptr(Base, base) : ptr(base);
-                    const bool frame = m.base == ZYDIS_REGISTER_EBP && framePointer && (!store || marks.Mark == WritePlan::Kind::Later);
-                    if (!based && (m.base == ZYDIS_REGISTER_ESP || frame) && FitsOffset(m.disp.value, op.size / 8))
-                        return ptr(base, m.disp.value);
+                    if (!based && FitsOffset(m.disp.value, op.size / 8))
+                    {
+                        // A store issuing its own marks needs the exact
+                        // offset, including any carry across a page.
+                        const bool frame = m.base == ZYDIS_REGISTER_EBP && framePointer;
+                        const bool field = directFields && m.disp.value > 0 && std::uint64_t(m.disp.value) < guest::Arena::FieldLimit;
+                        if (m.base == ZYDIS_REGISTER_ESP || ((field || frame) && (!store || marks.Mark == WritePlan::Kind::Later)))
+                            return ptr(base, m.disp.value);
+                    }
                 }
                 if (m.segment == ZYDIS_REGISTER_FS)
                     return Memory(op);

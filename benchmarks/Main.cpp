@@ -264,6 +264,11 @@ namespace bjit::benchmarks
             {
                 ebx += std::bit_cast<std::uint32_t>(static_cast<float>(ecx * 0x45d9f3bu));
             }) },
+                { "field chain", &Program::FieldChain, n(50e6), [](std::uint32_t count)
+            {
+                const auto tail = count % 4;
+                return count / 4 * 10 + tail * (tail + 1) / 2;
+            } },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;

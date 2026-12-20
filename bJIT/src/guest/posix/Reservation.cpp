@@ -133,6 +133,25 @@ namespace bjit::guest
     {
     }
 
+#if defined(__aarch64__)
+    bool Arena::HasIdentityGuard() noexcept
+    {
+        // Keep this guard for the lifetime of the translations. A hint
+        // can never replace a mapping belonging to the embedding process.
+        static const bool guarded = []
+        {
+            void* wanted = reinterpret_cast<void*>(GuestSize);
+            void* placed = mmap(wanted, FieldLimit, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (placed == wanted)
+                return true;
+            if (placed != MAP_FAILED)
+                munmap(placed, FieldLimit);
+            return false;
+        }();
+        return guarded;
+    }
+#endif
+
     bool Arena::IsIdentityFree(Address base, std::size_t size) noexcept
     {
         int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
