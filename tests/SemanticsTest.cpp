@@ -393,6 +393,34 @@ namespace bjit::tests
             }, { { Buffer, Buffer ^ 0xab, 0, 0 }, 0, AllFlags, 0xab });
         });
 
+        const TestCase MultiplyAdd("Products feed additions with register aliases and carry", []
+        {
+            Expect("multiply memory then add", { 0xfffffffe, 9, 0, 0 }, 5, [](A& a)
+            {
+                a.imul(x86::eax, x86::dword_ptr(Buffer));
+                a.add(x86::eax, x86::ebx);
+                a.test(x86::eax, x86::eax);
+            }, { { 0xffffffff, 9, 0, 0 }, 0x84, AllFlags, 5 });
+            Expect("multiply and add constants", { 0, 2, 0, 0 }, 0, [](A& a)
+            {
+                a.imul(x86::eax, x86::ebx, -3);
+                a.add(x86::eax, 0x12345678);
+                a.test(x86::ebx, x86::ebx);
+            }, { { 0x12345672, 2, 0, 0 }, 0, AllFlags });
+            Expect("add product to itself", { 5, 3, 0, 0 }, 0, [](A& a)
+            {
+                a.imul(x86::eax, x86::ebx);
+                a.add(x86::eax, x86::eax);
+                a.test(x86::eax, x86::eax);
+            }, { { 30, 3, 0, 0 }, 4, AllFlags });
+            Expect("add carry after multiply", { 0xffffffff, 1, 0, 0 }, 0, [](A& a)
+            {
+                a.imul(x86::eax, x86::ebx);
+                a.add(x86::eax, x86::ebx);
+                a.adc(x86::ecx, x86::edx);
+            }, { { 0, 1, 1, 0 }, 0, AllFlags });
+        });
+
         const TestCase ShiftedOperands("Shifted inputs preserve arithmetic flags, source copies and aliasing", []
         {
             Expect("shifted signed overflow", { 0x20000000, 0x40000000, 0, 0 }, 0, [](A& a)

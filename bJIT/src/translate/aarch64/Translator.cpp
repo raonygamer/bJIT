@@ -207,6 +207,7 @@ namespace bjit::translate
             std::optional<CondCode> Select;         ///< Subtraction feeding a conditional operation.
             std::optional<LoopBranch> Loop;         ///< Condition on the block's own back edge.
             std::optional<std::uint8_t> CopySource; ///< Register feeding a folded MOV and operation.
+            bool MultiplyAdd : 1;                   ///< IMUL and ADD share a single MADD.
             bool TestStatus : 1;                    ///< Forward C0, C2 and C3 to TEST AH.
             bool FloatAH : 1;                       ///< Direct LAHF from FCMP.
             bool SignedTest : 1;                    ///< Signed condition on a full-width TEST result.
@@ -483,6 +484,7 @@ namespace bjit::translate
                 copySource = live.CopySource;
                 floatAH = live.FloatAH;
                 testStatus = live.TestStatus;
+                multiplyAdd = live.MultiplyAdd;
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
@@ -618,6 +620,7 @@ namespace bjit::translate
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<LoopBranch> loopBranch;        ///< Native back edge.
             std::optional<std::uint8_t> copySource;      ///< Original source of a register copy.
+            bool multiplyAdd = false;                    ///< Emit the combined result at the multiply.
             bool testStatus = false;                     ///< An x87 status test consumes the comparison bits directly.
             bool floatAH = false;                        ///< FCMP provides the value of AH.
             bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
@@ -1692,6 +1695,8 @@ namespace bjit::translate
                 const auto& src = args[1];
                 const unsigned bits = dst.size;
                 const bool mem = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
+                if (multiplyAdd)
+                    return;
                 if (pendingMask)
                 {
                     pendingMask = false;
@@ -2431,7 +2436,11 @@ namespace bjit::translate
                 {
                     if (!flags && count > 1)
                     {
-                        a.mul(Register(args[0].reg.value), first, second);
+                        const auto result = Register(args[0].reg.value);
+                        if (multiplyAdd)
+                            a.madd(result, first, second, Read(decoded[index + 1].Operands[1], w11));
+                        else
+                            a.mul(result, first, second);
                         return;
                     }
                     if (sign)
@@ -3568,6 +3577,18 @@ namespace bjit::translate
                 }
                 if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled)
                 {
+                    // MADD discards the intermediate product and both sets of
+                    // flags. An ADC may still consume the native carry directly.
+                    if (!live && !after[i].Select && instruction.mnemonic == ZYDIS_MNEMONIC_ADD)
+                    {
+                        const auto& prev = block[i - 1];
+                        const auto& dst = ins.Operands[0];
+                        const auto& src = ins.Operands[1];
+                        if (prev.Instruction.mnemonic == ZYDIS_MNEMONIC_IMUL && prev.Instruction.operand_count_visible > 1 &&
+                            !prev.Ruled && !prev.IsBarrier() && dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size == 32 && dst.reg.value == prev.Operands[0].reg.value &&
+                            (src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE || (src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value != dst.reg.value)))
+                            after[i - 1].MultiplyAdd = after[i].MultiplyAdd = true;
+                    }
                     if (!live && instruction.mnemonic == ZYDIS_MNEMONIC_LAHF && ScalarCompare(block.first(i)))
                         after[i].FloatAH = true;
                     if (category == ZYDIS_CATEGORY_COND_BR && ScalarCompare(block.first(i)))
