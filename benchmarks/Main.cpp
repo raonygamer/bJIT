@@ -126,6 +126,10 @@ namespace bjit::benchmarks
                 ebx += esi;
                 esi = (esi + 1) & ((1u << 20) - 1);
             }) },
+                { "memory globals", &Program::Globals, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += ecx;
+            }) },
                 { "memory random 16 MB", &Program::MemoryRandom, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t)
             {
                 edi = LCG(edi);

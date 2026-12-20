@@ -419,6 +419,10 @@ namespace bjit::translate
             void Begin(unsigned at, WritePlan plan, StackForwarding::Action action, FlagPlan live)
             {
                 index = at;
+                // X17 is available between transfers. A call, hook or rule
+                // can overwrite it before the next guest instruction.
+                if (at && (EndsBlock(decoded[at - 1].Instruction) || decoded[at - 1].IsBarrier() || decoded[at - 1].Ruled))
+                    globalPage.reset();
                 marks = plan;
                 rewrite = action;
                 flagsLive = live.Live;
@@ -540,6 +544,7 @@ namespace bjit::translate
             bool based;                                  ///< Addressing mode.
             bool record;                                 ///< Emit profiling metadata.
             bool inRule = false;                         ///< A rule owns the packed flags until its next exit.
+            std::optional<std::uint32_t> globalPage;     ///< Absolute guest page currently in X17.
             bool framePointer = false;                   ///< EBP still contains a known stack address.
             bool ended = false;                          ///< No fallthrough remains.
             unsigned index = 0;                          ///< Current guest instruction.
@@ -656,29 +661,61 @@ namespace bjit::translate
                 return ptr(x13);
             }
 
-            /// @param offset Byte offset from the stack pointer.
+            /// @param offset Byte offset from a base register.
             /// @param bytes Size of the load or store.
             /// @return Whether a signed unscaled or unsigned scaled displacement fits.
-            static bool FitsStackOffset(std::int32_t offset, unsigned bytes)
+            static bool FitsOffset(std::int32_t offset, unsigned bytes)
             {
                 return (offset >= -256 && offset <= 255) || (offset >= 0 && unsigned(offset) % bytes == 0 && unsigned(offset) / bytes < 4096);
+            }
+
+            /// @param op Absolute memory operand.
+            /// @param store Whether the access needs a write mark.
+            /// @return A displacement from a cached page or the full address
+            /// for unaligned, crossing or grouped accesses.
+            Mem Global(const ZydisDecodedOperand& op, bool store)
+            {
+                constexpr unsigned mask = (1u << guest::WriteMarks::PageShift) - 1;
+                const auto address = std::uint32_t(op.mem.disp.value);
+                const auto page = address & ~mask;
+                const auto offset = address & mask;
+                const auto& ins = decoded[index];
+                if (!block.T2 || block.Debug || ins.IsBarrier() || ins.Ruled || (store && marks.Mark == WritePlan::Kind::Span) ||
+                    !FitsOffset(offset, op.size / 8) || offset + op.size / 8 > mask + 1)
+                    return Memory(op);
+
+                if (globalPage != page)
+                {
+                    if (arm::Utils::is_add_sub_imm(page))
+                        a.add(Target.x(), Base, page);
+                    else
+                    {
+                        a.mov(Target, page);
+                        if (based)
+                            a.add(Target.x(), Base, Target.x());
+                    }
+                    globalPage = page;
+                }
+                return ptr(Target.x(), offset);
             }
 
             /// @param op Operand accessed by a single load or store.
             /// @param store Whether the access needs a write mark.
             /// @return A direct address where possible, otherwise a wrapped offset in W13.
-            /// @note Only fold a nonzero displacement on proven stack bases. Other guest
-            /// pointers may wrap even on identity mappings.
+            /// @note Nonzero displacements require a constant or known stack base.
+            /// Other guest pointers may wrap even on identity mappings.
             Mem Access(const ZydisDecodedOperand& op, bool store = false)
             {
                 const auto& m = op.mem;
-                if (m.base != ZYDIS_REGISTER_NONE && m.index == ZYDIS_REGISTER_NONE && m.segment != ZYDIS_REGISTER_FS && decoded[index].Instruction.address_width == 32)
+                if (m.index == ZYDIS_REGISTER_NONE && m.segment != ZYDIS_REGISTER_FS && decoded[index].Instruction.address_width == 32)
                 {
+                    if (m.base == ZYDIS_REGISTER_NONE)
+                        return Global(op, store);
                     const Gp base = Register(m.base).x();
                     if (!m.disp.value)
                         return based ? ptr(Base, base) : ptr(base);
                     const bool frame = m.base == ZYDIS_REGISTER_EBP && framePointer && (!store || marks.Mark == WritePlan::Kind::Later);
-                    if (!based && (m.base == ZYDIS_REGISTER_ESP || frame) && FitsStackOffset(m.disp.value, op.size / 8))
+                    if (!based && (m.base == ZYDIS_REGISTER_ESP || frame) && FitsOffset(m.disp.value, op.size / 8))
                         return ptr(base, m.disp.value);
                 }
                 if (based && m.segment != ZYDIS_REGISTER_FS)
@@ -694,6 +731,14 @@ namespace bjit::translate
             /// @param address Address returned by Access or Memory.
             void Mark(const ZydisDecodedOperand& op, const Mem& address)
             {
+                // Global checked that the entire store fits in this page.
+                if (address.base_id() == Target.id() && marks.Mark == WritePlan::Kind::Own)
+                {
+                    const auto start = Position();
+                    MarkPage(Target);
+                    Span(start, CodePart::WriteMarks);
+                    return;
+                }
                 Mark(op, w(address.has_index() ? address.index_id() : address.base_id()));
             }
 
@@ -881,7 +926,7 @@ namespace bjit::translate
             /// @return The host address of a guest stack slot.
             Mem Stack(int delta)
             {
-                if (!based && FitsStackOffset(pending + delta, 4))
+                if (!based && FitsOffset(pending + delta, 4))
                 {
                     return ptr(ESP.x(), pending + delta);
                 }

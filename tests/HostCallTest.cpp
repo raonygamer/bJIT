@@ -488,6 +488,33 @@ namespace bjit::tests
             BJIT_CHECK(machine.TrackWrites(0x60010000, 0x1000).error().Code == ErrorCode::NotFound);
         });
 
+        const TestCase AbsoluteMarks("Absolute accesses mark exact pages and reload the page base after a call", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB8, 0x78, 0x56, 0x34, 0x12, // mov eax, 0x12345678
+                0xA3, 0xFC, 0x0F, 0x00, 0x40, // mov [0x40000FFC], eax
+                0xA3, 0xFE, 0x2F, 0x00, 0x40, // mov [0x40002FFE], eax
+                0xA3, 0x00, 0x45, 0x00, 0x40, // mov [0x40004500], eax
+                0x8B, 0x0D, 0x00, 0x45, 0x00, 0x40, // mov ecx, [0x40004500]
+                0xE8, 0x07, 0x00, 0x00, 0x00, // call leaf
+                0x8B, 0x15, 0x00, 0x45, 0x00, 0x40, // mov edx, [0x40004500]
+                0xC3, // ret
+                0xC3, // leaf: ret
+            };
+            auto machine = LoadCode(Code);
+            constexpr guest::Address Base = 0x40000000;
+            BJIT_CHECK(machine.ReserveMemoryAt(Base, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base, 0x10000));
+            BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
+            const auto stop = Run(machine);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Registers.ECX == 0x12345678 && stop->Registers.EDX == 0x12345678);
+            std::vector<guest::AddressRange> written;
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
+            const std::vector<guest::Address> expected = { Base, Base + 0x2000, Base + 0x3000, Base + 0x4000 };
+            BJIT_CHECK(PagesOf(written) == expected);
+        });
+
         const TestCase VectorMarks("Aligned vector stores mark one page and unaligned stores and groups can mark two", []
         {
             constexpr std::uint8_t Code[] = {
