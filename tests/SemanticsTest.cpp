@@ -390,6 +390,33 @@ namespace bjit::tests
             }
         });
 
+        const TestCase DeferredCarry("Auxiliary carry uses both inputs and the low byte of the result", []
+        {
+            Expect("test result has bit four", { 0x10, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.test(x86::eax, x86::eax);
+            }, { { 0x10, 0, 0, 0 }, 0, AllFlags | 16 });
+            Expect("high byte logical result", { 0, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.or_(x86::ah, 0x10);
+            }, { { 0x1000, 0, 0, 0 }, 0, AllFlags | 16 });
+            Expect("adc carry into bit four", { 0x0a, 5, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.adc(x86::eax, x86::ebx);
+            }, { { 0x10, 5, 0, 0 }, 16, AllFlags | 16 });
+            Expect("borrow mask", { 0x10, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.sbb(x86::eax, x86::eax);
+            }, { { 0xffffffff, 0, 0, 0 }, 0x95, AllFlags | 16 });
+            Expect("zero shift preserves auxiliary carry", { 15, 0, 32, 0 }, 0, [](A& a)
+            {
+                a.add(x86::eax, 1);
+                a.shl(x86::ebx, x86::cl);
+            }, { { 16, 0, 32, 0 }, 16, AllFlags | 16 });
+        });
+
         const TestCase CopyOperations("Three-operand arithmetic preserves both inputs and handles aliases", []
         {
             Expect("copy and mask", { 0x76543210, 0, 0, 0 }, 0, [](A& a)

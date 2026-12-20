@@ -22,7 +22,7 @@ namespace bjit::translate::aarch64
     constexpr unsigned OverflowBit = 28;  ///< Overflow in NZCV.
     constexpr Gp Status = w25;            ///< Low half holds x87 status, high half holds x87 control.
     constexpr unsigned ControlShift = 16; ///< Position of the control word in Status.
-    constexpr Gp Auxiliary = w27;         ///< Bit 4 holds the auxiliary carry between observers.
+    constexpr Gp Auxiliary = w27;         ///< AF is bit 4 of Auxiliary XOR FlagResult.
     constexpr Gp FlagResult = w28;        ///< W28 for CBZ, XOR of both halves for sign and byte parity.
     constexpr Gp Target = w17;            ///< Guest destination of a return or indirect transfer.
     constexpr Gp ESP = w4;                ///< Guest stack offset. SP always belongs to the host.
@@ -77,7 +77,8 @@ namespace bjit::translate::aarch64
         a.bfxil(Flags, CV, CarryBit, 1);
         a.lsr(w12, CV, OverflowBit);
         a.bfi(Flags, w12, 11, 1);
-        a.lsr(w12, Auxiliary, 4);
+        a.eor(w12, Auxiliary, FlagResult);
+        a.lsr(w12, w12, 4);
         a.bfi(Flags, w12, 4, 1);
         PackParity(a, true);
         a.cmp(FlagResult, 0);
