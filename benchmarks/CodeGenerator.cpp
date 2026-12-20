@@ -714,7 +714,7 @@ namespace bjit::benchmarks
         }) });
         // Scan existing bytes independently of the cost of building a
         // string on the stack. Include both a short name and a longer path.
-        const auto imageScan = [&](guest::Address& address, unsigned length)
+        const auto imageScan = [&](guest::Address& address, unsigned length, bool copy)
         {
             const auto text = a.new_label();
             a.align(AlignMode::kData, 16);
@@ -726,18 +726,27 @@ namespace bjit::benchmarks
             {
                 const auto loop = a.new_label();
                 a.lea(x86::esi, x86::ptr(text));
-                a.mov(x86::edi, x86::esi);
+                a.mov(x86::eax, x86::esi);
+                if (copy)
+                {
+                    a.mov(x86::edi, MicroData + HalfBytes - 512);
+                    a.sub(x86::edi, x86::esi);
+                }
                 a.bind(loop);
                 a.mov(x86::dl, x86::byte_ptr(x86::esi));
+                if (copy)
+                    a.mov(x86::byte_ptr(x86::edi, x86::esi), x86::dl);
                 a.inc(x86::esi);
                 a.test(x86::dl, x86::dl);
                 a.jnz(loop);
-                a.sub(x86::esi, x86::edi);
+                a.sub(x86::esi, x86::eax);
                 a.add(x86::ebx, x86::esi);
             }) });
         };
-        imageScan(program.ShortScan, 7);
-        imageScan(program.LongScan, 127);
+        imageScan(program.ShortScan, 7, false);
+        imageScan(program.LongScan, 127, false);
+        imageScan(program.ShortCopy, 7, true);
+        imageScan(program.LongCopy, 127, true);
         named.push_back({ &program.ByteScan, generator.Kernel([&]
         {
             const auto loop = a.new_label();

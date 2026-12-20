@@ -229,6 +229,14 @@ namespace bjit::benchmarks
             {
                 return iterations * 128;
             } },
+                { "byte copy 7", &Program::ShortCopy, n(10e6), [](std::uint32_t iterations)
+            {
+                return iterations * 8;
+            } },
+                { "byte copy 127", &Program::LongCopy, n(2e6), [](std::uint32_t iterations)
+            {
+                return iterations * 128;
+            } },
                 { "byte scan 32", &Program::ByteScan, n(5e6), [](std::uint32_t iterations)
             {
                 return iterations * 33;

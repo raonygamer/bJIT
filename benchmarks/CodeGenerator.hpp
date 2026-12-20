@@ -42,6 +42,8 @@ namespace bjit::benchmarks
         guest::Address MemoryLimit = 0;      ///< Count against a word limit in memory.
         guest::Address CountUp = 0;          ///< A signed compare and branch over 32 additions.
         guest::Address ScheduledLoop = 0;    ///< Counter with a store before the branch.
+        guest::Address ShortCopy = 0;        ///< Copy a short zero-terminated string.
+        guest::Address LongCopy = 0;         ///< Copy a longer zero-terminated string.
         guest::Address ShortScan = 0;        ///< Short zero-terminated string from the image.
         guest::Address LongScan = 0;         ///< Multiple vectors of nonzero bytes.
         guest::Address ByteScan = 0;         ///< Read bytes through a zero terminator.

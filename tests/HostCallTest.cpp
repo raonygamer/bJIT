@@ -634,21 +634,74 @@ namespace bjit::tests
             check(0xffd9, 38);
         });
 
+        /// @param code Test program to extend.
+        /// @param op Opcode followed by a little-endian dword.
+        /// @param value Immediate operand.
+        void AppendImmediate(std::vector<std::uint8_t>& code, std::uint8_t op, unsigned value)
+        {
+            code.push_back(op);
+            for (unsigned shift = 0; shift < 32; shift += 8)
+                code.push_back(std::uint8_t(value >> shift));
+        }
+
+        const TestCase ByteCopy("Byte copy loops write only through the first zero and mark exactly those pages", []
+        {
+            constexpr guest::Address base = 0x40000000;
+            const auto check = [&](unsigned from, unsigned to, unsigned length)
+            {
+                std::vector<std::uint8_t> code;
+                AppendImmediate(code, 0xB8, base + from); // mov eax, source
+                AppendImmediate(code, 0xBA, to - from);   // mov edx, distance
+                AppendImmediate(code, 0xB9, 0x12345678); // mov ecx, 0x12345678
+                code.insert(code.end(), {
+                    0x8A, 0x08,       // mov cl, [eax]
+                    0x88, 0x0C, 0x02, // mov [edx+eax], cl
+                    0x40,             // inc eax
+                    0x84, 0xC9,       // test cl, cl
+                    0x75, 0xF6,       // jnz back to mov
+                    0xC3,             // ret
+                });
+                auto machine = LoadCode(code);
+                BJIT_CHECK(machine.ReserveMemoryAt(base, 0x10000));
+                BJIT_CHECK(machine.CommitMemory(base, 0x10000));
+                auto memory = guest::ToPointer<std::uint8_t>(base);
+                std::vector<std::uint8_t> expected(0x10000, 0xcc);
+                for (unsigned i = 0; i < length; ++i)
+                    expected[from + i] = std::uint8_t(i + 1);
+                expected[from + length] = 0;
+                std::copy(expected.begin(), expected.end(), memory);
+                for (unsigned i = 0; i <= length; ++i)
+                    expected[to + i] = expected[from + i];
+                BJIT_CHECK(machine.TrackWrites(base, 0x10000));
+                const auto stop = Run(machine);
+                BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+                BJIT_CHECK(stop && stop->Registers.EAX == base + from + length + 1 && stop->Registers.ECX == 0x12345600);
+                BJIT_CHECK(stop && stop->Registers.EDX == to - from && (stop->Registers.EFLAGS & 0x8c5) == 0x44);
+                BJIT_CHECK(std::equal(expected.begin(), expected.end(), memory));
+                std::vector<guest::AddressRange> writes;
+                BJIT_CHECK(machine.TakeWrites(base, 0x10000, writes));
+                std::vector<guest::Address> pages;
+                for (auto page = to & ~0xfffu; page <= to + length; page += 0x1000)
+                    pages.push_back(base + page);
+                BJIT_CHECK(PagesOf(writes) == pages);
+            };
+            for (unsigned lane = 0; lane < 16; ++lane)
+                check(0x1200, 0x4580, 17 + lane);
+            check(0x1ff8, 0x3ff0, 79);
+            check(0x1020, 0x101f, 63);
+            check(0x1020, 0x1028, 6);
+            check(0x1000, 0xffe0, 31);
+        });
+
         const TestCase RepeatedCopy("Repeated copies preserve overlap, tails, flags and exact write marks", []
         {
             constexpr guest::Address base = 0x40000000;
             const auto check = [&](unsigned from, unsigned to, unsigned count, bool words, bool backward)
             {
                 std::vector<std::uint8_t> code;
-                const auto immediate = [&](std::uint8_t op, unsigned value)
-                {
-                    code.push_back(op);
-                    for (unsigned shift = 0; shift < 32; shift += 8)
-                        code.push_back(std::uint8_t(value >> shift));
-                };
-                immediate(0xBE, base + from); // mov esi, source
-                immediate(0xBF, base + to);   // mov edi, destination
-                immediate(0xB9, count);       // mov ecx, count
+                AppendImmediate(code, 0xBE, base + from); // mov esi, source
+                AppendImmediate(code, 0xBF, base + to);   // mov edi, destination
+                AppendImmediate(code, 0xB9, count);       // mov ecx, count
                 code.push_back(0xF9);         // stc
                 if (backward)
                     code.push_back(0xFD);     // std
