@@ -100,21 +100,34 @@ namespace bjit::execute
         // even when guest calls have pushed continuations onto the host stack.
         a.mrs(x15, Predicate::SysReg::kFPCR);
         a.mrs(x16, Predicate::SysReg::kFPSR);
-        a.stp(x15, x16, ptr_pre(sp, -16));
+        // Reserve the host frame in one step. Independent pair transfers
+        // can then use fixed offsets even after a nonlocal guest exit.
+        constexpr int FrameSize = 16 * (1 + 5 + 4);
+        a.sub(sp, sp, FrameSize);
+        a.stp(x15, x16, ptr(x29, -16));
         const auto restoreControl = [&](const Mem& state)
         {
             a.ldp(x15, x16, state);
             a.msr(Predicate::SysReg::kFPCR, x15);
             a.msr(Predicate::SysReg::kFPSR, x16);
         };
-        for (unsigned i = 19; i < 29; i += 2)
+        const auto hostRegisters = [&](bool load)
         {
-            a.stp(x(i), x(i + 1), ptr_pre(sp, -16));
-        }
-        for (unsigned i = 8; i < 16; i += 2)
-        {
-            a.stp(d(i), d(i + 1), ptr_pre(sp, -16));
-        }
+            int offset = -16;
+            const auto pair = [&](auto first, auto second)
+            {
+                offset -= 16;
+                if (load)
+                    a.ldp(first, second, ptr(x29, offset));
+                else
+                    a.stp(first, second, ptr(x29, offset));
+            };
+            for (unsigned i = 19; i < 29; i += 2)
+                pair(x(i), x(i + 1));
+            for (unsigned i = 8; i < 16; i += 2)
+                pair(d(i), d(i + 1));
+        };
+        hostRegisters(false);
         a.mov(Context, x0);
         a.mov(Base, guestBase);
         a.mov(Pages, reinterpret_cast<std::uintptr_t>(guest::WriteMarks::Marks.Pages));
@@ -144,17 +157,9 @@ namespace bjit::execute
         a.bind(exit);
         Transfer(a, false, {});
         a.bind(leave);
-        a.ldr(x16, Field(offsetof(ThreadContext, HostRSP)));
-        a.mov(sp, x16);
-        for (int i = 14; i >= 8; i -= 2)
-        {
-            a.ldp(d(i), d(i + 1), ptr_post(sp, 16));
-        }
-        for (int i = 27; i >= 19; i -= 2)
-        {
-            a.ldp(x(i), x(i + 1), ptr_post(sp, 16));
-        }
-        restoreControl(ptr_post(sp, 16));
+        hostRegisters(true);
+        restoreControl(ptr(x29, -16));
+        a.mov(sp, x29);
         a.ldp(x29, x30, ptr_post(sp, 16));
         a.ret(x30);
 
