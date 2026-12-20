@@ -2556,6 +2556,9 @@ namespace bjit::translate
             /// @param load Candidate scalar read from the guest stack.
             /// @return The preceding store's lane when both access the same private slot.
             std::optional<Vec> ForwardScalar(const ZydisDecodedOperand& load) const;
+            /// @param src Memory input of MINSS or MAXSS.
+            /// @return An unchanged XMM register that supplied the bound.
+            std::optional<Vec> StackBound(const ZydisDecodedOperand& src) const;
 
             /// Loads a double from the block's literal pool.
             /// @param reg Destination scalar register.
@@ -3763,6 +3766,40 @@ namespace bjit::translate
         return std::nullopt;
     }
 
+    std::optional<Vec> BlockBuilder::StackBound(const ZydisDecodedOperand& src) const
+    {
+        if (!block.T2 || block.Debug || !scalarStore || decoded[index].Ruled || decoded[index].IsBarrier() ||
+            src.mem.base != ZYDIS_REGISTER_ESP || src.mem.index != ZYDIS_REGISTER_NONE || src.mem.segment != ZYDIS_REGISTER_SS)
+            return std::nullopt;
+
+        // A clamp spills the two bounds and the value, reloads the value
+        // and applies MAXSS then MINSS. Stop at any possible alias.
+        std::bitset<8> changed;
+        for (unsigned i = index; i && index - i < 5;)
+        {
+            const auto& ins = decoded[--i];
+            const auto op = ins.Instruction.mnemonic;
+            if (ins.IsBarrier() || ins.Ruled || (op != ZYDIS_MNEMONIC_MOVSS && op != ZYDIS_MNEMONIC_MAXSS && op != ZYDIS_MNEMONIC_MINSS))
+                break;
+            const auto& dst = ins.Operands[0];
+            if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER)
+            {
+                changed.set(VectorRegister(dst).id());
+                continue;
+            }
+            if (dst.mem.base != ZYDIS_REGISTER_ESP || dst.mem.index != ZYDIS_REGISTER_NONE || dst.mem.segment != ZYDIS_REGISTER_SS)
+                break;
+            const auto delta = std::uint32_t(dst.mem.disp.value - src.mem.disp.value);
+            const auto reg = VectorRegister(ins.Operands[1]);
+            if (!delta && !changed[reg.id()])
+                return reg;
+            // Any displacement from -3 through +3 overlaps this dword.
+            if (delta + 3 < 7)
+                break;
+        }
+        return std::nullopt;
+    }
+
     void BlockBuilder::MergeScalar(Vec out)
     {
         // Keep a chain in S29 and merge once. A memory operand, hook, watch
@@ -3948,7 +3985,7 @@ namespace bjit::translate
                             a.dup(out.s4(), lane->s(0));
                             broadcast = index + 1;
                         }
-                        else
+                        else if (!clean || out.id() != lane->id())
                             a.fmov(out.s(), *lane);
                         return true;
                     }
@@ -4026,6 +4063,24 @@ namespace bjit::translate
         default:
             break;
         }
+        const bool bound = op == ZYDIS_MNEMONIC_MINSS || op == ZYDIS_MNEMONIC_MAXSS;
+        if (bound)
+        {
+            auto rhs = in.s();
+            if (load)
+            {
+                if (const auto saved = StackBound(src))
+                    rhs = saved->s();
+                else
+                    a.ldr(rhs, Access(src));
+            }
+            // A strict ordered comparison selects the source on ties and NaNs.
+            a.fcmp(out.s(), rhs);
+            a.fcsel(clean ? out.s() : s29, out.s(), rhs, op == ZYDIS_MNEMONIC_MINSS ? CondCode::kMI : CondCode::kGT);
+            if (!clean)
+                a.ins(out.s(0), v29.s(0));
+            return true;
+        }
         if (load)
         {
             const auto address = Access(src);
@@ -4050,7 +4105,7 @@ namespace bjit::translate
         const auto first = scalarPending ? s29 : (scalar ? out.s() : out.s4());
         const auto second = scalarPending && in.id() == out.id() ? s29 : (scalar ? in.s() : in.s4());
         scalarPending = false;
-        const bool direct = clean && op != ZYDIS_MNEMONIC_MINSS && op != ZYDIS_MNEMONIC_MAXSS && op != ZYDIS_MNEMONIC_CMPSS;
+        const bool direct = clean && op != ZYDIS_MNEMONIC_CMPSS;
         const auto result = scalar ? (direct ? out.s() : s29) : out.s4();
         const bool wide = dst.size == 128;
         const auto bytes = wide ? out.b16() : out.b8();
@@ -4131,25 +4186,14 @@ namespace bjit::translate
             a.fdiv(result, scalar ? s31 : v31.s4(), divisor);
             break;
         }
-        case ZYDIS_MNEMONIC_MINSS:
         case ZYDIS_MNEMONIC_MINPS:
-        case ZYDIS_MNEMONIC_MAXSS:
         case ZYDIS_MNEMONIC_MAXPS:
-            // Ordered strict comparison selects the second operand on equality or NaN.
-            if (op == ZYDIS_MNEMONIC_MINSS || op == ZYDIS_MNEMONIC_MINPS)
-            {
+            if (op == ZYDIS_MNEMONIC_MINPS)
                 a.fcmgt(v29.s4(), in.s4(), out.s4());
-            }
             else
-            {
                 a.fcmgt(v29.s4(), out.s4(), in.s4());
-            }
-            a.bsl(v29.b16(), out.b16(), in.b16());
-            if (!scalar)
-            {
-                a.mov(out.b16(), v29.b16());
-            }
-            break;
+            a.bif(out.b16(), in.b16(), v29.b16());
+            return true;
         case ZYDIS_MNEMONIC_CMPSS:
         case ZYDIS_MNEMONIC_CMPPS:
             switch (imm8 & 3)

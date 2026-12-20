@@ -985,6 +985,26 @@ namespace bjit::benchmarks
             a.cvttss2si(x86::edx, x86::xmm0);
             a.add(x86::ebx, x86::edx);
         }) });
+        named.push_back({ &program.Clamp, generator.Kernel([&]
+        {
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 255);
+            a.cvtsi2ss(x86::xmm0, x86::edx);
+            a.mov(x86::edx, 192);
+            a.cvtsi2ss(x86::xmm1, x86::edx);
+            a.mov(x86::edx, 64);
+            a.cvtsi2ss(x86::xmm2, x86::edx);
+            a.sub(x86::esp, 12);
+            a.movss(x86::dword_ptr(x86::esp, 8), x86::xmm1);
+            a.movss(x86::dword_ptr(x86::esp, 4), x86::xmm2);
+            a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+            a.movss(x86::xmm0, x86::dword_ptr(x86::esp));
+            a.maxss(x86::xmm0, x86::dword_ptr(x86::esp, 4));
+            a.minss(x86::xmm0, x86::dword_ptr(x86::esp, 8));
+            a.add(x86::esp, 12);
+            a.cvttss2si(x86::edx, x86::xmm0);
+            a.add(x86::ebx, x86::edx);
+        }) });
         named.push_back({ &program.ScalarChain, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);

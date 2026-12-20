@@ -319,6 +319,10 @@ namespace bjit::benchmarks
                 value += value;
                 ebx += static_cast<std::uint32_t>(static_cast<std::int32_t>(value));
             }) },
+                { "sse clamp", &Program::Clamp, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += std::clamp(ecx & 255, 64u, 192u);
+            }) },
                 { "sse scalar chain", &Program::ScalarChain, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto x = ecx & 1023;

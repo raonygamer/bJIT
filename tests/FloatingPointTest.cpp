@@ -1130,6 +1130,33 @@ namespace bjit::tests
             }, { 0x137F, 0x1F7F, 0x0040 });
         });
 
+        const TestCase ScalarClamp("scalar clamps respect overwritten inputs, signed zeros and NaNs", []
+        {
+            Expect("clobbered limit", { Bits(2.f), Bits(5.f), Bits(-0.f), Bits(NaN) }, [](A& a)
+            {
+                a.sub(x86::esp, 8);
+                a.movss(x86::xmm0, In(0));
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                a.movss(x86::xmm0, In(1));
+                a.minss(x86::xmm0, x86::dword_ptr(x86::esp));
+                a.movups(Out(0, 16), x86::xmm0);
+                a.movups(x86::xmm1, In(0, 16));
+                a.movss(x86::xmm0, In(2));
+                a.movss(x86::dword_ptr(x86::esp, 4), x86::xmm0);
+                a.xorps(x86::xmm2, x86::xmm2);
+                a.movss(x86::xmm1, x86::xmm2);
+                a.maxss(x86::xmm1, x86::dword_ptr(x86::esp, 4));
+                a.movups(Out(4, 16), x86::xmm1);
+                a.movss(x86::xmm2, In(3));
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm2);
+                a.minss(x86::xmm0, x86::dword_ptr(x86::esp));
+                a.movss(Out(8), x86::xmm0);
+                a.maxss(x86::xmm0, In(1));
+                a.movss(Out(9), x86::xmm0);
+                a.add(x86::esp, 8);
+            }, { Bits(2.f), 0, 0, 0, Bits(-0.f), Bits(5.f), Bits(-0.f), Bits(NaN), Bits(NaN), Bits(5.f) });
+        });
+
         const TestCase StackLanes("partial overwrites rebuild each lane from the correct source", []
         {
             for (unsigned mask = 1; mask < 16; ++mask)

@@ -68,6 +68,7 @@ namespace bjit::benchmarks
         guest::Address StoredLanes = 0;      ///< Rebuild a vector from four scalar stores.
         guest::Address StackReload = 0;      ///< A round trip through an aligned stack slot.
         guest::Address SSE = 0;              ///< A micro kernel: scalar single-precision multiply and add.
+        guest::Address Clamp = 0;            ///< Scalar stack value and two bounds.
         guest::Address ScalarChain = 0;      ///< Scalar arithmetic starting with cleared upper lanes.
         guest::Address StackBroadcast = 0;   ///< Scalar stack temporary reloaded through a pointer.
         guest::Address LoadBroadcast = 0;    ///< Scalar argument replicated to four lanes.
