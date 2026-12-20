@@ -288,6 +288,12 @@ namespace bjit::benchmarks
                 if (value && value < 32 && value != 15)
                     ebx += value + 1;
             }) },
+                { "scheduled range", &Program::ScheduledRange, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx & 63;
+                if (value >= 2 && value <= 61)
+                    ebx += value;
+            }) },
                 { "count selected", &Program::CountSelect, n(5e6), [](std::uint32_t iterations)
             {
                 return iterations * 31;

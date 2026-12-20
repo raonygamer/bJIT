@@ -475,8 +475,13 @@ namespace bjit::translate
                 for (const auto& exit : compareExits)
                 {
                     a.bind(exit.Slot);
-                    const auto& operands = decoded[exit.Source].Operands;
-                    WordArithmetic(ZYDIS_MNEMONIC_CMP, operands[0], operands[1], ComparisonState::Flags);
+                    if (exit.Source)
+                    {
+                        const auto& operands = decoded[*exit.Source].Operands;
+                        WordArithmetic(ZYDIS_MNEMONIC_CMP, operands[0], operands[1], ComparisonState::Flags);
+                    }
+                    else
+                        SaveCV(ArithmeticFlags, true);
                     Direct(exit.Address, false);
                 }
                 for (const auto& exit : floatExits)
@@ -643,12 +648,12 @@ namespace bjit::translate
                 guest::Address Address; ///< Direct successor.
             };
 
-            /// The taken path after an adjacent CMP and conditional jump.
+            /// The taken path after a CMP and conditional jump.
             struct CompareExit
             {
-                Label Slot;             ///< Branch target.
-                guest::Address Address; ///< Guest destination.
-                unsigned Source;        ///< CMP that produced NZCV and W28.
+                Label Slot;                     ///< Branch target.
+                guest::Address Address;         ///< Guest destination.
+                std::optional<unsigned> Source; ///< CMP whose inputs survive, if AF was deferred.
             };
 
             /// Keep the TEST result for ordered exits and nonzero exits.
@@ -725,6 +730,7 @@ namespace bjit::translate
 
             std::pmr::vector<CompareExit> compareExits{ &temporary }; ///< Signed and unsigned integer exits.
             std::pmr::vector<TestExit> testExits{ &temporary };       ///< TEST exits needing the result.
+            std::optional<unsigned> deferredCompare;                  ///< CMP inputs available to reconstruct AF on the taken edge.
             Gp comparison;                                            ///< Integer result consumed by an adjacent JZ.
             std::pmr::vector<Link> decrementExits{ &temporary };      ///< Zero exits that preserve carry.
             std::pmr::vector<Link> equalExits{ &temporary };          ///< Taken paths that need the flags for equality.
@@ -1545,7 +1551,7 @@ namespace bjit::translate
                     if (selection)
                     {
                         const auto target = a.new_label();
-                        compareExits.push_back({ target, taken, index - 1 });
+                        compareExits.push_back({ target, taken, deferredCompare });
                         a.b(*selection, target);
                         return;
                     }
@@ -2040,6 +2046,8 @@ namespace bjit::translate
                 if (op == ZYDIS_MNEMONIC_CMP || (bits == 32 && !(decoded[index].Instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK) &&
                                                  (op == ZYDIS_MNEMONIC_ADD || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_NEG)))
                 {
+                    if (op == ZYDIS_MNEMONIC_CMP && selection)
+                        deferredCompare = flagsLive ? std::nullopt : std::optional{ index };
                     WordArithmetic(op, dst, src);
                     return;
                 }
@@ -4110,14 +4118,25 @@ namespace bjit::translate
                         {
                             // The zero-immediate shortcut emits no SUBS.
                             const auto& rhs = producer.Operands[1];
-                            if (op == ZYDIS_MNEMONIC_CMP && *source + 1 == i &&
+                            if (op == ZYDIS_MNEMONIC_CMP &&
                                 (rhs.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || std::uint32_t(rhs.imm.value.u)))
                                 after[i].Native = SubtractCondition(instruction.opcode);
                         }
                         else if (op == ZYDIS_MNEMONIC_CMP && instruction.mnemonic != ZYDIS_MNEMONIC_JZ)
                         {
                             const auto condition = SubtractCondition(instruction.opcode);
-                            after[i - 1].Select = condition;
+                            // Preserve AF at the CMP only if a scheduled
+                            // move could replace an input. Large constants
+                            // and narrow operands may use scratch registers.
+                            if (*source + 1 != i)
+                            {
+                                const auto inputs = block.subspan(*source, i - *source);
+                                const auto& rhs = producer.Operands[1];
+                                if (SaveComparison(inputs) || SaveComparison(inputs, 1) ||
+                                    (rhs.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !arm::Utils::is_add_sub_imm(std::uint32_t(rhs.imm.value.u))))
+                                    preserved = ZYDIS_CPUFLAG_AF;
+                            }
+                            after[*source].Select = condition;
                             after[i].Select = condition;
                             after[i].Branch = condition;
                         }

@@ -767,6 +767,20 @@ namespace bjit::benchmarks
             a.mov(x86::ebx, x86::esi);
             a.bind(skip);
         }) });
+        named.push_back({ &program.ScheduledRange, generator.Kernel([&]
+        {
+            const auto skip = a.new_label();
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 63);
+            a.cmp(x86::edx, 2);
+            a.lea(x86::esi, x86::ptr(x86::edx, 1));
+            a.jb(skip);
+            a.cmp(x86::esi, 62);
+            a.mov(x86::esi, x86::ebx);
+            a.jg(skip);
+            a.add(x86::ebx, x86::edx);
+            a.bind(skip);
+        }) });
         named.push_back({ &program.CountSelect, generator.Kernel([&]
         {
             const auto loop = a.new_label();

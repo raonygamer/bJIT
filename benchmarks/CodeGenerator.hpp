@@ -48,6 +48,7 @@ namespace bjit::benchmarks
         guest::Address RangeGuards = 0;      ///< Signed and unsigned bounds checks.
         guest::Address Scheduled = 0;        ///< Guards with register moves before the branch.
         guest::Address MemoryLimit = 0;      ///< Count against a word limit in memory.
+        guest::Address ScheduledRange = 0;   ///< Carry a comparison across writes to its inputs.
         guest::Address CountSelect = 0;      ///< Track the largest value with a conditional move.
         guest::Address CountScalar = 0;      ///< Stop summing scalar floats at the requested limit.
         guest::Address CountSearch = 0;      ///< Count to a matching index or the end of a range.

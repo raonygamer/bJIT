@@ -1030,6 +1030,26 @@ namespace bjit::tests
             Expect("scheduled fallthrough", { 2, 0, 0, 0 }, 0, check, { { 1, 0, 1, 1 }, 0, AllFlags });
         });
 
+        const TestCase ScheduledRanges("Relational branches retain comparison flags across writes to their inputs", []
+        {
+            const auto check = [](A& a)
+            {
+                const auto done = a.new_label();
+                a.cmp(x86::eax, x86::ebx);
+                a.mov(x86::eax, 0);
+                a.mov(x86::ebx, 0);
+                a.jb(done);
+                a.cmp(x86::cl, 1);
+                a.lea(x86::ecx, x86::ptr(x86::ecx, 1));
+                a.jg(done);
+                a.add(x86::edx, 1);
+                a.bind(done);
+            };
+            Expect("borrow before overwrite", { 0, 1, 2, 0 }, 0, check, { { 0, 0, 2, 0 }, 0x95, AllFlags | 16 });
+            Expect("byte compare before LEA", { 2, 1, 0x10, 0 }, 0, check, { { 0, 0, 0x11, 0 }, 0x14, AllFlags | 16 });
+            Expect("signed byte overflow", { 2, 1, 0x80, 0 }, 0, check, { { 0, 0, 0x81, 1 }, 0, AllFlags | 16 });
+        });
+
         const TestCase BitBranches("Single bit guards recover sign, parity and zero on taken exits", []
         {
             const auto guard = [](A& a)

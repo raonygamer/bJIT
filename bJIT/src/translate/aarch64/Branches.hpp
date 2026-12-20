@@ -33,11 +33,10 @@ namespace bjit::translate::aarch64
                     return i;
                 return std::nullopt;
             case ZYDIS_MNEMONIC_CMP:
-                // Only an adjacent CMP can keep both inputs and NZCV until
-                // the exit. Parity has no corresponding AArch64 condition.
-                if (jump == ZYDIS_MNEMONIC_JZ ||
-                    (i + 2 == prefix.size() && instruction.opcode >= 0x70 && instruction.opcode <= 0x8F &&
-                     jump != ZYDIS_MNEMONIC_JP && jump != ZYDIS_MNEMONIC_JNP))
+                // A scheduled move may replace either input. NZCV and the
+                // subtraction result survive. Parity has no NZCV condition.
+                if (instruction.opcode >= 0x70 && instruction.opcode <= 0x8F &&
+                    jump != ZYDIS_MNEMONIC_JP && jump != ZYDIS_MNEMONIC_JNP)
                     return i;
                 return std::nullopt;
             case ZYDIS_MNEMONIC_TEST:
