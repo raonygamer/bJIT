@@ -468,6 +468,30 @@ namespace bjit::tests
             }, { Bits(12.f), 2, 3, 4, 0x80000000 });
         });
 
+        const TestCase IntegerSpills("MOVSS and MOVD read stack spills as bits and clear upper lanes", []
+        {
+            Expect("integer to vector through stack", { 0xFFC01234, 0x80000000, 3, 4 }, [](A& a)
+            {
+                a.mov(x86::eax, In(0));
+                a.mov(x86::edx, In(1));
+                a.movups(x86::xmm0, In(0, 16));
+                a.sub(x86::esp, 8);
+                a.mov(x86::dword_ptr(x86::esp, 4), x86::eax);
+                a.movss(x86::xmm0, x86::dword_ptr(x86::esp, 4));
+                a.movups(Out(0, 16), x86::xmm0);
+                a.mov(x86::dword_ptr(x86::esp), x86::edx);
+                a.movss(x86::xmm0, x86::dword_ptr(x86::esp));
+                a.shufps(x86::xmm0, x86::xmm0, 0);
+                a.movups(Out(4, 16), x86::xmm0);
+                a.movq(x86::mm0, In(0, 8));
+                a.mov(x86::dword_ptr(x86::esp), x86::eax);
+                a.movd(x86::mm0, x86::dword_ptr(x86::esp));
+                a.movq(Out(8, 8), x86::mm0);
+                a.emms();
+                a.add(x86::esp, 8);
+            }, { 0xFFC01234, 0, 0, 0, 0x80000000, 0x80000000, 0x80000000, 0x80000000, 0xFFC01234, 0 });
+        });
+
         const TestCase ScalarStores("Adjacent scalar stores retain address order and forward the last lane", []
         {
             Expect("an intervening scalar load can replace the source lane", { Bits(-3.f), Bits(5.f) }, [](A& a)

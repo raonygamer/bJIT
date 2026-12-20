@@ -3069,6 +3069,9 @@ namespace bjit::translate
             bool StorePair();
             unsigned scalarStore = 0; ///< Index following an emitted scalar store.
             Vec storedLane;           ///< Register containing the stored bits.
+            /// @param load Candidate dword read from the guest stack.
+            /// @return Register whose bits the immediately preceding store wrote.
+            std::optional<Gp> ForwardInteger(const ZydisDecodedOperand& load) const;
             /// @param load Candidate scalar read from the guest stack.
             /// @return The preceding store's lane when both access the same private slot.
             std::optional<Vec> ForwardScalar(const ZydisDecodedOperand& load) const;
@@ -4381,6 +4384,29 @@ namespace bjit::translate
         return true;
     }
 
+    std::optional<Gp> BlockBuilder::ForwardInteger(const ZydisDecodedOperand& load) const
+    {
+        if (!index || !block.T2 || block.Debug || decoded[index].IsBarrier() || decoded[index].Ruled || decoded[index].Instruction.address_width != 32 ||
+            load.mem.segment != ZYDIS_REGISTER_SS || load.mem.index != ZYDIS_REGISTER_NONE ||
+            (load.mem.base != ZYDIS_REGISTER_ESP && !(framePointer && load.mem.base == ZYDIS_REGISTER_EBP)))
+            return std::nullopt;
+
+        const auto& prev = decoded[index - 1];
+        if (prev.IsBarrier() || prev.Ruled || prev.Instruction.address_width != 32)
+            return std::nullopt;
+        const auto& dst = prev.Operands[0];
+        const bool push = prev.Instruction.mnemonic == ZYDIS_MNEMONIC_PUSH && load.mem.base == ZYDIS_REGISTER_ESP && !load.mem.disp.value;
+        if (!push && (prev.Instruction.mnemonic != ZYDIS_MNEMONIC_MOV || dst.type != ZYDIS_OPERAND_TYPE_MEMORY ||
+                      dst.mem.base != load.mem.base || dst.mem.index != ZYDIS_REGISTER_NONE || dst.mem.segment != ZYDIS_REGISTER_SS ||
+                      dst.mem.disp.value != load.mem.disp.value))
+            return std::nullopt;
+        // PUSH ESP saves the old stack pointer.
+        const auto& src = prev.Operands[push ? 0 : 1];
+        if (src.type != ZYDIS_OPERAND_TYPE_REGISTER || src.reg.value < ZYDIS_REGISTER_EAX || src.reg.value > ZYDIS_REGISTER_EDI || src.reg.value == ZYDIS_REGISTER_ESP)
+            return std::nullopt;
+        return Register(src.reg.value);
+    }
+
     std::optional<Vec> BlockBuilder::ForwardScalar(const ZydisDecodedOperand& load) const
     {
         if (!scalarStore || index - scalarStore > 1 || !block.T2 || block.Debug || decoded[index].IsBarrier() || decoded[index].Ruled ||
@@ -4722,6 +4748,17 @@ namespace bjit::translate
             {
                 if (src.size == 32)
                 {
+                    if (const auto reg = ForwardInteger(src))
+                    {
+                        if (BroadcastsScalar())
+                        {
+                            a.dup(out.s4(), *reg);
+                            broadcast = index + 1;
+                        }
+                        else
+                            a.fmov(out.s(), *reg);
+                        return true;
+                    }
                     if (const auto lane = ForwardScalar(src))
                     {
                         if (BroadcastsScalar())
@@ -5448,21 +5485,11 @@ namespace bjit::translate
         }
         // i386 has no integer-register source for FILD. Keep the stack
         // write but convert its source directly when the slot is unchanged.
-        if (integer && operand.size == 32 && index && block.T2 && !block.Debug &&
-            !decoded[index].IsBarrier() && !decoded[index].Ruled && decoded[index].Instruction.address_width == 32 &&
-            operand.mem.base == ZYDIS_REGISTER_ESP && operand.mem.index == ZYDIS_REGISTER_NONE && operand.mem.segment == ZYDIS_REGISTER_SS)
+        if (integer && operand.size == 32)
         {
-            const auto& prev = decoded[index - 1];
-            const auto& dst = prev.Operands[0];
-            const bool push = prev.Instruction.mnemonic == ZYDIS_MNEMONIC_PUSH && !operand.mem.disp.value;
-            const bool store = prev.Instruction.mnemonic == ZYDIS_MNEMONIC_MOV && dst.type == ZYDIS_OPERAND_TYPE_MEMORY &&
-                               dst.mem.base == ZYDIS_REGISTER_ESP && dst.mem.index == ZYDIS_REGISTER_NONE && dst.mem.segment == ZYDIS_REGISTER_SS &&
-                               dst.mem.disp.value == operand.mem.disp.value;
-            const auto& src = prev.Operands[push ? 0 : 1];
-            if ((push || store) && !prev.IsBarrier() && !prev.Ruled && prev.Instruction.address_width == 32 &&
-                src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value >= ZYDIS_REGISTER_EAX && src.reg.value <= ZYDIS_REGISTER_EDI && src.reg.value != ZYDIS_REGISTER_ESP)
+            if (const auto reg = ForwardInteger(operand))
             {
-                a.scvtf(out, Register(src.reg.value));
+                a.scvtf(out, *reg);
                 return out;
             }
         }

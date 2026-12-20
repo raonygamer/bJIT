@@ -104,6 +104,7 @@ namespace bjit::benchmarks
         guest::Address BorrowSign = 0;       ///< Convert a borrow to a signed step.
         guest::Address ScalarBits = 0;       ///< Pass a stored scalar through a general register.
         guest::Address ScalarSum = 0;        ///< Consume a scalar spill in arithmetic.
+        guest::Address ScalarSpill = 0;      ///< Load a stack argument from a general register into XMM.
         guest::Address ScalarStores = 0;     ///< Adjacent scalar arguments on the stack.
         guest::Address Clamp = 0;            ///< Scalar stack value and two bounds.
         guest::Address ScalarChain = 0;      ///< Scalar arithmetic starting with cleared upper lanes.

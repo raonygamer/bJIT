@@ -493,6 +493,11 @@ namespace bjit::benchmarks
             {
                 ebx = (ebx & 1023) * 2 + ecx;
             }) },
+                { "scalar spill", &Program::ScalarSpill, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                // Doubling a number in [1, 2) increments just its exponent.
+                ebx += 0x40000000u | ((ecx ^ ebx) & 0x007fffff);
+            }) },
                 { "scalar stores", &Program::ScalarStores, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += ecx ^ 12345u;
