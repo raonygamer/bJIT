@@ -220,12 +220,25 @@ namespace bjit::translate
         {
             std::uint32_t Index;          ///< The index of its first instruction in the block.
             std::uint32_t Count;          ///< How many instructions it translates.
-            const translate::Rule* Rule;  ///< The rule.
+            const translate::Rule* Rule;  ///< The registered rule, null for a built-in leaf.
             const std::string* Name;      ///< Interned name retained when a rule succeeds.
             guest::Address InlineEnd = 0; ///< Exclusive end of the callee match, zero for regular rules.
+#if defined(__aarch64__)
+            ZydisDecodedOperand ReturnValue{}; ///< Source of an inlined MOV to EAX, unused for a bare RET.
+#endif
         };
 
 #if defined(__aarch64__)
+        /// @param call Candidate direct call.
+        /// @return Unbound near call destination, or zero.
+        guest::Address DirectCallee(const DecodedInstruction& call) const;
+
+        /// @param call Direct call left unclaimed by registered rules.
+        /// @param rules Registrations to check at the callee.
+        /// @param index Position of the call in its block.
+        /// @return An unobserved getter or empty function, if any.
+        std::optional<Ruling> MatchLeaf(const DecodedInstruction& call, const RuleTable::Rules& rules, std::uint32_t index) const;
+
         /// @param call Candidate direct call.
         /// @param rule Rule requesting substitution at this call.
         /// @param rules Registrations in priority order.

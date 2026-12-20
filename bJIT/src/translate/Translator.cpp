@@ -406,14 +406,65 @@ namespace bjit::translate
     }
 
 #if defined(__aarch64__)
-    guest::Address Translator::MatchCallee(const DecodedInstruction& call, const RuleTable::Entry& rule, const RuleTable::Rules& rules) const
+    guest::Address Translator::DirectCallee(const DecodedInstruction& call) const
     {
         const auto& operand = call.Operands[0];
         if (call.IsBarrier() || call.Instruction.mnemonic != ZYDIS_MNEMONIC_CALL || call.Instruction.operand_width != 32 ||
             call.Instruction.meta.branch_type != ZYDIS_BRANCH_TYPE_NEAR || operand.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !operand.imm.is_relative)
             return 0;
         const auto target = call.GetNextAddress() + std::uint32_t(operand.imm.value.s);
-        if (bindings.Contains(target))
+        return bindings.Contains(target) ? 0 : target;
+    }
+
+    std::optional<Translator::Ruling> Translator::MatchLeaf(const DecodedInstruction& call, const RuleTable::Rules& rules, std::uint32_t index) const
+    {
+        const auto target = DirectCallee(call);
+        if (!target || call.Instruction.address_width != 32)
+            return {};
+        // Screen out long functions before asking the decoder or the rules.
+        // The longest unprefixed MOV here is seven bytes including its SIB.
+        const auto size = std::min<std::size_t>(image.GetReadableBytes(target), 8);
+        if (!size)
+            return {};
+        const auto bytes = std::span(guest::ToPointer<const std::uint8_t>(target), size);
+        if (bytes[0] != 0xC3 && ((bytes[0] != 0x8B && bytes[0] != 0xA1 && bytes[0] != 0xB8) || !std::ranges::contains(bytes, 0xC3)))
+            return {};
+
+        thread_local std::vector<DecodedInstruction> leaf;
+        Decode(target, leaf, false);
+        if (leaf.empty() || leaf.size() > 2 || leaf.back().Instruction.opcode != 0xC3 || leaf.back().Instruction.length != 1)
+            return {};
+        Ruling result{ index, 1, nullptr, nullptr, leaf.back().GetNextAddress() };
+        if (leaf.size() == 2)
+        {
+            const auto& move = leaf.front();
+            if (move.Instruction.mnemonic != ZYDIS_MNEMONIC_MOV || move.Operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+                move.Operands[0].reg.value != ZYDIS_REGISTER_EAX)
+                return {};
+            result.ReturnValue = move.Operands[1];
+            auto& src = result.ReturnValue;
+            if (src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value == ZYDIS_REGISTER_ESP)
+                return {};
+            // ESP in the caller still points one word above the return PC.
+            if (src.type == ZYDIS_OPERAND_TYPE_MEMORY && src.mem.base == ZYDIS_REGISTER_ESP)
+                src.mem.disp.value -= 4;
+        }
+        for (std::uint32_t i = 0; i < leaf.size(); ++i)
+        {
+            if (leaf[i].IsBarrier())
+                return {};
+            const BlockRuleContext context(leaf, i, based, *this);
+            for (const auto& entry : rules)
+                if (entry.Enabled && entry.Rule->Match(context))
+                    return {};
+        }
+        return result;
+    }
+
+    guest::Address Translator::MatchCallee(const DecodedInstruction& call, const RuleTable::Entry& rule, const RuleTable::Rules& rules) const
+    {
+        const auto target = DirectCallee(call);
+        if (!target)
             return 0;
 
         // Decode independently of the caller. An interior binding terminates
@@ -442,6 +493,8 @@ namespace bjit::translate
         std::vector<Ruling> rulings;
         for (std::uint32_t index = 0; index < block.size(); index++)
         {
+            if (rules.empty() && block[index].Instruction.mnemonic != ZYDIS_MNEMONIC_CALL)
+                continue;
             const translate::BlockRuleContext context(block, index, based, *this);
             for (const translate::RuleTable::Entry& entry : rules)
             {
@@ -469,6 +522,17 @@ namespace bjit::translate
                 index += count - 1;
                 break;
             }
+#if defined(__aarch64__)
+            auto& call = block[index];
+            if (inlineCalls && !call.Ruled && call.Instruction.mnemonic == ZYDIS_MNEMONIC_CALL)
+            {
+                if (auto leaf = MatchLeaf(call, rules, index))
+                {
+                    call.Ruled = true;
+                    rulings.push_back(*leaf);
+                }
+            }
+#endif
         }
         return rulings;
     }
@@ -504,7 +568,11 @@ namespace bjit::translate
         // leave those to them.
         const translate::RuleTable::Reading reading(ruleTable);
         std::vector<Ruling> rulings;
-        if (!options.Debug && !reading.GetRules().empty())
+        bool match = !reading.GetRules().empty();
+#if defined(__aarch64__)
+        match |= options.T2;
+#endif
+        if (!options.Debug && match)
         {
             rulings = ApplyRules(decoded, reading.GetRules(), options.T2);
         }

@@ -621,6 +621,25 @@ namespace bjit::translate
                 }
             }
 
+            /// @param source Return value in the caller's frame, unused for a bare RET.
+            /// @param end Exclusive end of the callee.
+            void InlineLeaf(const ZydisDecodedOperand& source, guest::Address end)
+            {
+                const auto& call = decoded[index];
+                const auto next = call.GetNextAddress();
+                // CALL leaves the return PC below ESP even after RET. A
+                // getter can read that slot, so store it before the load.
+                LoadWord(w8, next);
+                a.str(w8, Stack(-4));
+                if (source.type != ZYDIS_OPERAND_TYPE_UNUSED)
+                {
+                    const auto value = Read(source, w0);
+                    if (value.id() != w0.id())
+                        a.mov(w0, value);
+                }
+                block.Inlined.emplace_back(next + std::uint32_t(call.Operands[0].imm.value.s), end);
+            }
+
             /// @param rule Rule selected for this range.
             /// @param count Number of original instructions claimed.
             /// @param name Stable name for inspection.
@@ -4517,6 +4536,11 @@ namespace bjit::translate
             if (ruling != rulings.end() && ruling->Index == i)
             {
                 const auto& rule = *ruling++;
+                if (!rule.Rule)
+                {
+                    builder.InlineLeaf(rule.ReturnValue, rule.InlineEnd);
+                    continue;
+                }
                 if (builder.ApplyRule(*rule.Rule, rule.Count, rule.Name, rule.InlineEnd))
                 {
                     i += rule.Count - 1;

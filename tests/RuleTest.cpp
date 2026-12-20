@@ -245,6 +245,48 @@ namespace bjit::tests
         });
 
 #if defined(__aarch64__)
+        const TestCase Getter("A direct getter keeps the return slot, carry and callee observers", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x6A, 0x29,                    // push 41
+                0xF9,                          // stc
+                0xE8, 0x09, 0, 0, 0,           // call getter
+                0x8B, 0x54, 0x24, 0xFC,        // mov edx, [esp-4]
+                0x59,                          // pop ecx
+                0x83, 0xD0, 0,                 // adc eax, 0
+                0xC3,                          // ret
+                0x8B, 0x44, 0x24, 4,           // getter: mov eax, [esp+4]
+                0xC3,                          // ret
+            };
+            constexpr auto Target = Text + 17;
+            const auto mode = magnum::GetMode();
+            magnum::SetMode(magnum::Mode::AtTranslation);
+            auto machine = LoadCode(Code);
+            const auto stop = Run(machine);
+            BJIT_CHECK(stop && stop->Registers.EAX == 42 && stop->Registers.ECX == 41 && stop->Registers.EDX == Text + 8);
+            BJIT_CHECK(!machine.GetTranslationAt(Target));
+            machine.Retranslate(Target + 3, 1);
+            BJIT_CHECK(!machine.GetTranslationAt(Text));
+            BJIT_CHECK(EAXOf(Run(machine)) == 42);
+            const auto id = machine.AddTranslationRule(std::make_shared<TestRule>(Target, 1, [](translate::RuleEmitter& emitter)
+            {
+                emitter.GetAssembler().mov(asmjit::a64::w0, 12);
+                return true;
+            }));
+            BJIT_CHECK(EAXOf(Run(machine)) == 13);
+            BJIT_CHECK(machine.RemoveTranslationRule(id));
+            BJIT_CHECK(EAXOf(Run(machine)) == 42);
+            bool observed = false;
+            machine.GetHookManager().HookInstruction(Target + 4, [&](hook::InstructionContext&)
+            {
+                observed = true;
+            });
+            BJIT_CHECK(!machine.GetTranslationAt(Text));
+            BJIT_CHECK(EAXOf(Run(machine)) == 42 && observed);
+
+            magnum::SetMode(mode);
+        });
+
         const TestCase InlineConversion("A conversion consumes the caller's float until the helper is observed", []
         {
             constexpr std::uint8_t Code[] = {
