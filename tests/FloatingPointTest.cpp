@@ -1317,6 +1317,32 @@ namespace bjit::tests
             }, { 0x00000000, 0x00000000, 0x00000044, 0x00000044, 0x00000000, 0x00000044, 0x00000004, 0x00000004 });
         });
 
+        const TestCase X87Depth("deferred x87 TOP wraps without changing C3 or the control word", []
+        {
+            Expect("x87 TOP", { 0x027f }, [](A& a)
+            {
+                a.fldcw(In(0, 2));
+                a.fldz();
+                a.ftst();
+                StoreStatus(a, 0);
+                for (int i = 0; i < 4; ++i)
+                    a.fld1();
+                StoreStatus(a, 1);
+                for (int i = 0; i < 3; ++i)
+                    a.fld1();
+                StoreStatus(a, 2);
+                for (int i = 0; i < 3; ++i)
+                    a.fstp(x86::st0);
+                StoreStatus(a, 3);
+                for (int i = 0; i < 4; ++i)
+                    a.fstp(x86::st0);
+                StoreStatus(a, 4);
+                a.fstp(x86::st0);
+                StoreStatus(a, 5);
+                a.fnstcw(Out(6, 2));
+            }, { 0x7800, 0x5800, 0x4000, 0x5800, 0x7800, 0x4000, 0x027f });
+        });
+
         const TestCase X87ControlWord("FLDCW keeps the control word as the x87 reads it back: bit 6 set, bits 13 to 15 clear", []
         {
             Expect("control word", { 0x133F, 0xFFFF, 0x0000 }, [](A& a)

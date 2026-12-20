@@ -107,6 +107,7 @@ namespace bjit::benchmarks
         guest::Address ScheduledBounds = 0;  ///< SSE comparisons separated from jumps by moves.
         guest::Address Bounds = 0;           ///< Six early exits testing three scalar coordinates.
         guest::Address StackReturn = 0;      ///< Transfer a scalar directly through ESP.
+        guest::Address FloatCall = 0;        ///< Consume a callee's ST(0) return in SSE.
         guest::Address ScalarReturn = 0;     ///< Round-trip an SSE scalar through a float return slot.
         guest::Address Precision = 0;        ///< Chained x87 arithmetic with a 24-bit significand.
         guest::Address X87 = 0;              ///< A micro kernel: fild, fmul, fistp through the stack.

@@ -2820,11 +2820,14 @@ namespace bjit::translate
             void CommitStatus()
             {
                 const unsigned delta = unsigned(depthChange) & 7;
-                if (delta)
+                if (delta == 4)
+                    a.eor(Status, Status, 1u << 13);
+                else if (delta)
                 {
-                    a.ubfx(w11, Status, 11, 3);
-                    a.add(w11, w11, delta);
-                    a.bfi(Status, w11, 11, 3);
+                    // The add leaves bits 0..10 intact. Copy through TOP
+                    // only, discarding any carry into C3 and the control word.
+                    Offset(w11, Status, (delta == 7 ? -1 : int(delta)) * 0x800);
+                    a.bfxil(Status, w11, 0, 14);
                 }
                 depthChange = 0;
             }

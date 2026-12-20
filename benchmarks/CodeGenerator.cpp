@@ -1435,6 +1435,27 @@ namespace bjit::benchmarks
         }) });
         bounds(program.Bounds, false);
         bounds(program.ScheduledBounds, true);
+        const Label floatCall = a.new_label();
+        a.align(AlignMode::kCode, 16);
+        a.bind(floatCall);
+        a.addss(x86::xmm0, x86::xmm0);
+        a.movss(x86::dword_ptr(x86::esp, 4), x86::xmm0);
+        a.fld(x86::dword_ptr(x86::esp, 4));
+        a.ret();
+        named.push_back({ &program.FloatCall, generator.Kernel([&]
+        {
+            a.mov(x86::edx, x86::ebx);
+            a.and_(x86::edx, 1023);
+            a.inc(x86::edx);
+            a.cvtsi2ss(x86::xmm0, x86::edx);
+            a.push(x86::edx);
+            a.call(floatCall);
+            a.fstp(x86::dword_ptr(x86::esp));
+            a.movss(x86::xmm1, x86::dword_ptr(x86::esp));
+            a.pop(x86::edx);
+            a.cvttss2si(x86::edx, x86::xmm1);
+            a.add(x86::ebx, x86::edx);
+        }) });
         const auto scalarReturn = [&](guest::Address& address, bool pointer)
         {
             named.push_back({ &address, generator.Kernel([&]

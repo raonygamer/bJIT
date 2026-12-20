@@ -471,6 +471,7 @@ namespace bjit::benchmarks
                 { "float parity", &Program::FloatParity, n(50e6), EqualZero },
                 { "sse bounds", &Program::Bounds, n(50e6), Bounds },
                 { "sse bounds scheduled", &Program::ScheduledBounds, n(50e6), Bounds },
+                { "x87 call return", &Program::FloatCall, n(30e6), DoubleScalar },
                 { "x87 scalar return", &Program::ScalarReturn, n(50e6), DoubleScalar },
                 { "x87 stack return", &Program::StackReturn, n(50e6), DoubleScalar },
                 { "x87 precision", &Program::Precision, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
