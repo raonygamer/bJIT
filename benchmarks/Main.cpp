@@ -86,6 +86,13 @@ namespace bjit::benchmarks
             };
         }
 
+        /// Sum the loop counts whose low three bits are zero.
+        const auto EqualZero = Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+        {
+            if (!(ecx & 7))
+                ebx += ecx;
+        });
+
         /// The reference of the kernels that call a function adding one to EBX in EAX.
         const auto CallOne = Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
         {
@@ -405,11 +412,9 @@ namespace bjit::benchmarks
                 const auto x = ecx & 1023;
                 ebx += x * x + 2 * (x + 1) * (x + 1);
             }) },
-                { "float parity", &Program::FloatParity, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
-            {
-                if (!(ecx & 7))
-                    ebx += ecx;
-            }) },
+                { "pop parity", &Program::PopParity, n(50e6), EqualZero },
+                { "pop branch", &Program::PopBranch, n(50e6), EqualZero },
+                { "float parity", &Program::FloatParity, n(50e6), EqualZero },
                 { "sse bounds", &Program::Bounds, n(50e6), Bounds },
                 { "sse bounds scheduled", &Program::ScheduledBounds, n(50e6), Bounds },
                 { "x87 scalar return", &Program::ScalarReturn, n(50e6), DoubleScalar },

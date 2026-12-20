@@ -159,7 +159,7 @@ namespace bjit::translate
             }
         }
 
-        /// @param op Conditional jump following COMISS or UCOMISS.
+        /// @param op Conditional jump following a floating comparison.
         /// @return Matching FCMP condition, including unordered operands.
         std::optional<CondCode> FloatCondition(ZydisMnemonic op)
         {
@@ -3339,12 +3339,25 @@ namespace bjit::translate
             return std::nullopt;
         }
 
-        /// @param ins Possible source of the flags read by LAHF.
-        /// @return Whether native FCMP conditions survive to the next instruction.
-        bool ScalarCompare(const DecodedInstruction& ins)
+        /// @param before Instructions preceding a flag reader.
+        /// @return Whether an FCMP setting integer flags survives to this point.
+        bool ScalarCompare(std::span<const DecodedInstruction> before)
         {
+            // The x87 comparison commonly pops one operand and discards
+            // the other with FSTP ST0. That pop is a register rename.
+            const auto& last = before.back();
+            if (last.Instruction.mnemonic == ZYDIS_MNEMONIC_FSTP)
+            {
+                if (before.size() < 2 || last.Ruled || last.IsBarrier() || last.Operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+                    last.Operands[0].reg.value != ZYDIS_REGISTER_ST0)
+                    return false;
+                before = before.first(before.size() - 1);
+            }
+            const auto& ins = before.back();
             const auto op = ins.Instruction.mnemonic;
-            return !ins.IsBarrier() && !ins.Ruled && (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS);
+            return !ins.IsBarrier() && !ins.Ruled &&
+                   (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS || op == ZYDIS_MNEMONIC_FCOMI ||
+                    op == ZYDIS_MNEMONIC_FCOMIP || op == ZYDIS_MNEMONIC_FUCOMI || op == ZYDIS_MNEMONIC_FUCOMIP);
         }
 
         /// @param block Instructions through JP or JNP after TEST AH.
@@ -3379,7 +3392,7 @@ namespace bjit::translate
                     return std::nullopt;
                 }
             }
-            else if (status.Instruction.mnemonic != ZYDIS_MNEMONIC_LAHF || !ScalarCompare(compare))
+            else if (status.Instruction.mnemonic != ZYDIS_MNEMONIC_LAHF || !ScalarCompare(block.first(block.size() - 3)))
                 return std::nullopt;
 
             // CF/PF/ZF (or C0/C2/C3) are all set for unordered. Testing
@@ -3457,9 +3470,11 @@ namespace bjit::translate
                 }
                 if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled)
                 {
-                    if (!live && instruction.mnemonic == ZYDIS_MNEMONIC_LAHF && ScalarCompare(block[i - 1]))
+                    if (!live && instruction.mnemonic == ZYDIS_MNEMONIC_LAHF && ScalarCompare(block.first(i)))
                         after[i].FloatAH = true;
-                    if (instruction.mnemonic == ZYDIS_MNEMONIC_JP || instruction.mnemonic == ZYDIS_MNEMONIC_JNP)
+                    if (category == ZYDIS_CATEGORY_COND_BR && ScalarCompare(block.first(i)))
+                        after[i].Native = FloatCondition(instruction.mnemonic);
+                    else if (instruction.mnemonic == ZYDIS_MNEMONIC_JP || instruction.mnemonic == ZYDIS_MNEMONIC_JNP)
                         after[i].Native = FloatParity(block.first(i + 1));
                 }
                 unsigned preserved = 0;
@@ -5196,7 +5211,8 @@ namespace bjit::translate
             {
                 a.fcmp(top, ReadFP(input, op == ZYDIS_MNEMONIC_FICOM || op == ZYDIS_MNEMONIC_FICOMP));
             }
-            CompareFlags(a, !integerFlags);
+            if (!integerFlags || flagsLive)
+                CompareFlags(a, !integerFlags);
             if (twice)
             {
                 Release();

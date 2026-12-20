@@ -1239,6 +1239,33 @@ namespace bjit::benchmarks
                 a.bind(outside);
             }) });
         };
+        const auto popBranch = [&](guest::Address& address, bool parity)
+        {
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                const auto skip = a.new_label();
+                a.mov(x86::edx, x86::ecx);
+                a.and_(x86::edx, 7);
+                a.push(x86::edx);
+                a.fldz();
+                a.fild(x86::dword_ptr(x86::esp));
+                a.pop(x86::edx);
+                a.fucomip(x86::st1);
+                a.fstp(x86::st0);
+                if (parity)
+                {
+                    a.lahf();
+                    a.test(x86::ah, 0x44);
+                    a.jp(skip);
+                }
+                else
+                    a.ja(skip);
+                a.add(x86::ebx, x86::ecx);
+                a.bind(skip);
+            }) });
+        };
+        popBranch(program.PopParity, true);
+        popBranch(program.PopBranch, false);
         named.push_back({ &program.FloatParity, generator.Kernel([&]
         {
             const auto skip = a.new_label();

@@ -614,7 +614,13 @@ namespace bjit::tests
 
         const TestCase FloatParity("LAHF and FNSTSW parity branches distinguish ordered and unordered comparisons", []
         {
-            for (const bool sse : { false, true })
+            enum class Source
+            {
+                SSE,
+                Status,
+                Pop
+            };
+            for (const auto source : { Source::SSE, Source::Status, Source::Pop })
             {
                 for (const unsigned mask : { 0x44u, 0x05u, 0x41u })
                 {
@@ -626,19 +632,27 @@ namespace bjit::tests
                             const auto bits = status & mask;
                             const bool one = bits && bits != mask;
                             expected.push_back(one == odd);
-                            expected.push_back(status | (sse ? 2 : 0));
+                            expected.push_back(status | (source == Source::Status ? 0 : 2));
                             expected.push_back((one ? 0 : 4) | (bits ? 0 : 0x40));
                         }
-                        Expect(sse ? "SSE parity" : "x87 parity", { Bits(-1.f), Bits(0.f), Bits(1.f), Bits(NaN) }, [=](A& a)
+                        Expect("floating parity", { Bits(-1.f), Bits(0.f), Bits(1.f), Bits(NaN) }, [=](A& a)
                         {
                             for (int i = 0; i < 4; ++i)
                             {
                                 const auto taken = a.new_label();
                                 a.mov(x86::edx, 1);
-                                if (sse)
+                                if (source == Source::SSE)
                                 {
                                     a.movss(x86::xmm0, In(i));
                                     a.ucomiss(x86::xmm0, In(1));
+                                    a.lahf();
+                                }
+                                else if (source == Source::Pop)
+                                {
+                                    a.fld(In(1));
+                                    a.fld(In(i));
+                                    a.fucomip(x86::st1);
+                                    a.fstp(x86::st0);
                                     a.lahf();
                                 }
                                 else
@@ -664,6 +678,23 @@ namespace bjit::tests
 
         const TestCase CompareBranches("Floating branches preserve flags on shared exits and live fallthroughs", []
         {
+            Expect("floating branch after a discarded register", { Bits(-1.f), Bits(0.f), Bits(1.f), Bits(NaN) }, [](A& a)
+            {
+                for (int i = 0; i < 4; ++i)
+                {
+                    const auto taken = a.new_label();
+                    a.mov(x86::edx, 1);
+                    a.fld(In(1));
+                    a.fld(In(i));
+                    a.fucomip(x86::st1);
+                    a.fstp(x86::st0);
+                    a.jbe(taken);
+                    a.mov(x86::edx, 0);
+                    a.bind(taken);
+                    a.mov(Out(i * 2), x86::edx);
+                    StoreFlags(a, i * 2 + 1);
+                }
+            }, { 1, 1, 1, 0x40, 0, 0, 1, 0x45 });
             Expect("scheduled floating guards", { Bits(1.f), Bits(2.f), Bits(NaN) }, [](A& a)
             {
                 const auto check = [&](int left, int to)
