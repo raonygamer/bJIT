@@ -703,6 +703,38 @@ namespace bjit::tests
             }, { { 0x103, 1, 0, 0x101 }, 0x04, AllFlags });
         });
 
+        const TestCase NativeSelections("Comparisons feed SETcc and CMOVcc without losing observable flags", []
+        {
+            Expect("stack minimum", { 7, 3, 0, 0 }, 0, [](A& a)
+            {
+                a.push(x86::ebx);
+                a.cmp(x86::eax, x86::dword_ptr(x86::esp));
+                a.cmovg(x86::eax, x86::dword_ptr(x86::esp));
+                a.pop(x86::ecx);
+            }, { { 3, 3, 3, 0 }, 0, AllFlags });
+            Expect("distinct stack slots", { 7, 3, 1, 0 }, 0, [](A& a)
+            {
+                a.push(x86::ebx);
+                a.push(x86::ecx);
+                a.cmp(x86::eax, x86::dword_ptr(x86::esp));
+                a.cmova(x86::eax, x86::dword_ptr(x86::esp, 4));
+                a.pop(x86::ecx);
+                a.pop(x86::ebx);
+            }, { { 3, 3, 1, 0 }, 4, AllFlags });
+            Expect("extended high byte", { 0x80000000, 0x12345678, 1, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::eax, x86::ecx);
+                a.setl(x86::bh);
+                a.movzx(x86::ebx, x86::bh);
+            }, { { 0x80000000, 1, 1, 0 }, 0x804, AllFlags });
+            Expect("separate result", { 0, 0x12345678, 1, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::eax, x86::ecx);
+                a.setb(x86::bl);
+                a.movzx(x86::edx, x86::bl);
+            }, { { 0, 0x12345601, 1, 1 }, 0x85, AllFlags });
+        });
+
         const TestCase Conditions("Conditions read the flags as the i386 does", []
         {
             // SETcc for each condition after a CMP, into the bytes of EBX and EDX.

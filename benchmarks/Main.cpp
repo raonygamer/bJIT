@@ -151,6 +151,11 @@ namespace bjit::benchmarks
             {
                 return iterations * 33;
             } },
+                { "compare and select", &Program::Select, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx & 127;
+                ebx += std::min(value, 63u) + (value < 63);
+            }) },
                 { "call direct", &Program::CallDirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
                 ebx += ebx;

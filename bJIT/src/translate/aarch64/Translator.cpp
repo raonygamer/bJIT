@@ -182,6 +182,7 @@ namespace bjit::translate
         /// How a guest instruction makes its flags available.
         struct FlagPlan
         {
+            std::optional<CondCode> Select; ///< CMP directly feeding a CMOV or SETcc.
             std::optional<CondCode> Loop;   ///< Condition on the block's own back edge.
             bool SaveResult;                ///< Keep a comparison across intervening instructions.
             unsigned Live;                  ///< Output flags needed in guest registers.
@@ -413,6 +414,7 @@ namespace bjit::translate
                 directBranch = live.Branch;
                 saveResult = live.SaveResult;
                 loopCondition = live.Loop;
+                selection = live.Select;
                 const auto& ins = decoded[index];
                 if (EndsBlock(ins.Instruction) || rewrite.Kind != StackForwarding::Rewrite::None)
                     scalarXmm.reset();
@@ -525,6 +527,8 @@ namespace bjit::translate
             StackForwarding::Action rewrite;             ///< T2 plan.
             std::optional<CondCode> directBranch;        ///< Branch before packing flags.
             Label startLabel;                            ///< Direct entry for a linked loop.
+            bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
+            std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<CondCode> loopCondition;       ///< Native back edge.
             bool saveResult = false;                     ///< The result must survive guest moves.
             unsigned comparisonWidth = 0;                ///< TEST operand width.
@@ -1065,6 +1069,35 @@ namespace bjit::translate
                 return w12;
             }
 
+            /// @param src Source of a CMOV immediately after a comparison.
+            /// @return The value already loaded into W9 for a private stack
+            /// slot, or a fresh load for other memory.
+            Gp SelectValue(const ZydisDecodedOperand& src)
+            {
+                if (selection && src.type == ZYDIS_OPERAND_TYPE_MEMORY && src.size == 32 && src.mem.base == ZYDIS_REGISTER_ESP &&
+                    src.mem.index == ZYDIS_REGISTER_NONE && src.mem.segment == ZYDIS_REGISTER_SS)
+                {
+                    const auto& rhs = decoded[index - 1].Operands[1];
+                    if (rhs.type == ZYDIS_OPERAND_TYPE_MEMORY && rhs.mem.base == src.mem.base && rhs.mem.index == src.mem.index &&
+                        rhs.mem.segment == src.mem.segment && rhs.mem.disp.value == src.mem.disp.value)
+                        return w9;
+                }
+                return Read(src, w8);
+            }
+
+            /// @param dst Destination byte of SETcc.
+            /// @return Whether the next instruction zero-extends this same byte
+            /// into its own parent register, exactly what CSET writes.
+            bool ExtendsSet(const ZydisDecodedOperand& dst) const
+            {
+                if (dst.type != ZYDIS_OPERAND_TYPE_REGISTER || index + 1 == decoded.size())
+                    return false;
+                const auto& next = decoded[index + 1];
+                return next.Instruction.mnemonic == ZYDIS_MNEMONIC_MOVZX && !next.IsBarrier() && !next.Ruled &&
+                       next.Operands[0].size == 32 && next.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                       next.Operands[1].reg.value == dst.reg.value && Register(next.Operands[0].reg.value).id() == Register(dst.reg.value).id();
+            }
+
             /// @param op Instruction mnemonic.
             /// @param args Decoded operands.
             void Branch(ZydisMnemonic op, const ZydisDecodedOperand* args)
@@ -1195,7 +1228,7 @@ namespace bjit::translate
                 const bool auxiliary = flagsLive & ZYDIS_CPUFLAG_AF;
                 const bool carry = !unary && (flagsLive & ZYDIS_CPUFLAG_CF);
                 const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
-                const bool update = carry || overflow || loopCondition;
+                const bool update = carry || overflow || loopCondition || selection;
                 const std::uint32_t constant = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) : 1;
                 // Adding the negated immediate produces the same result, NZV
                 // and unsigned carry as subtraction for an encodable magnitude.
@@ -1270,7 +1303,7 @@ namespace bjit::translate
                         a.tst(reg, ((1u << bits) - 1) << ShiftOf(dst.reg.value));
                     return;
                 }
-                if (!loopCondition && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
+                if (!loopCondition && !selection && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
                 {
                     const auto value = Read(dst, w8);
                     ClearLogicFlags();
@@ -1920,6 +1953,11 @@ namespace bjit::translate
             const auto* args = ins.Operands.data();
             const auto& dst = args[0];
             const auto& src = args[1];
+            if (extendedSet)
+            {
+                extendedSet = false;
+                return;
+            }
             if (op == ZYDIS_MNEMONIC_WBINVD)
             {
                 return;
@@ -1970,14 +2008,27 @@ namespace bjit::translate
                 }
                 return;
             case ZYDIS_CATEGORY_CMOV: {
-                const auto value = Read(src, w8);
-                a.cmp(Condition(inst.opcode), 0);
-                a.csel(w10, value, Register(dst.reg.value), CondCode::kNE);
-                Write(dst, w10);
+                const auto value = SelectValue(src);
+                if (!selection)
+                    a.cmp(Condition(inst.opcode), 0);
+                const auto result = dst.size == 32 ? Register(dst.reg.value) : w10;
+                a.csel(result, value, Register(dst.reg.value), selection.value_or(CondCode::kNE));
+                Write(dst, result);
                 return;
             }
             case ZYDIS_CATEGORY_SETCC:
-                Write(dst, Condition(inst.opcode));
+                if (selection && ExtendsSet(dst))
+                {
+                    a.cset(Register(dst.reg.value), *selection);
+                    extendedSet = true;
+                }
+                else if (selection)
+                {
+                    a.cset(w10, *selection);
+                    Write(dst, w10);
+                }
+                else
+                    Write(dst, Condition(inst.opcode));
                 return;
             case ZYDIS_CATEGORY_STRINGOP:
                 String(ins);
@@ -2242,6 +2293,22 @@ namespace bjit::translate
             return false;
         }
 
+        /// @param code Jcc, CMOVcc or SETcc opcode.
+        /// @return Condition after SUBS. Byte parity has no NZCV counterpart.
+        std::optional<CondCode> SubtractCondition(unsigned code)
+        {
+            static constexpr std::array conditions{
+                CondCode::kVS, CondCode::kVC, CondCode::kLO, CondCode::kHS,
+                CondCode::kEQ, CondCode::kNE, CondCode::kLS, CondCode::kHI,
+                CondCode::kMI, CondCode::kPL, CondCode::kAL, CondCode::kAL,
+                CondCode::kLT, CondCode::kGE, CondCode::kLE, CondCode::kGT
+            };
+            const auto condition = conditions[code & 15];
+            if (condition == CondCode::kAL)
+                return std::nullopt;
+            return condition;
+        }
+
         /// @param block Body including the final conditional jump.
         /// @param live Flags read before being overwritten on re-entry.
         /// @return Native condition when the operands are safe to reuse on exit.
@@ -2271,31 +2338,10 @@ namespace bjit::translate
             if (comparison.Instruction.mnemonic != ZYDIS_MNEMONIC_CMP || (live & ArithmeticFlags) ||
                 (type != ZYDIS_OPERAND_TYPE_REGISTER && type != ZYDIS_OPERAND_TYPE_IMMEDIATE))
                 return std::nullopt;
-            switch (jump.Instruction.mnemonic)
-            {
-            case ZYDIS_MNEMONIC_JZ:
-                return CondCode::kEQ;
-            case ZYDIS_MNEMONIC_JNZ:
-                return CondCode::kNE;
-            case ZYDIS_MNEMONIC_JL:
-                return CondCode::kLT;
-            case ZYDIS_MNEMONIC_JLE:
-                return CondCode::kLE;
-            case ZYDIS_MNEMONIC_JNL:
-                return CondCode::kGE;
-            case ZYDIS_MNEMONIC_JNLE:
-                return CondCode::kGT;
-            case ZYDIS_MNEMONIC_JB:
-                return CondCode::kLO;
-            case ZYDIS_MNEMONIC_JBE:
-                return CondCode::kLS;
-            case ZYDIS_MNEMONIC_JNB:
-                return CondCode::kHS;
-            case ZYDIS_MNEMONIC_JNBE:
-                return CondCode::kHI;
-            default:
+            const auto opcode = jump.Instruction.opcode;
+            if (opcode < 0x70 || opcode > 0x8F)
                 return std::nullopt;
-            }
+            return SubtractCondition(opcode);
         }
 
         /// @param block Unmodified guest instruction boundaries.
@@ -2310,6 +2356,18 @@ namespace bjit::translate
             {
                 const auto& ins = block[i];
                 const auto& instruction = ins.Instruction;
+                // CMP already produces the conditions needed for a following
+                // selection. Keep any flags observed after that selection.
+                const auto category = instruction.meta.category;
+                if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && (category == ZYDIS_CATEGORY_CMOV || category == ZYDIS_CATEGORY_SETCC))
+                {
+                    const auto& prev = block[i - 1];
+                    if (!prev.Ruled && prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && prev.Operands[0].size == 32)
+                    {
+                        after[i].Select = SubtractCondition(instruction.opcode);
+                        after[i - 1].Select = after[i].Select;
+                    }
+                }
                 // A following overwrite makes EFLAGS dead only along the
                 // fallthrough. Consume the result directly at the branch.
                 if (!live && i && !debug && !ins.Ruled && !ins.IsBarrier() && instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
@@ -2331,7 +2389,6 @@ namespace bjit::translate
                 after[i].Live = live;
                 if (const auto* f = instruction.cpu_flags)
                 {
-                    const auto category = instruction.meta.category;
                     const bool shift = category == ZYDIS_CATEGORY_SHIFT || category == ZYDIS_CATEGORY_ROTATE;
                     const auto& count = ins.Operands[1];
                     const bool fixed = shift && ins.Operands[0].size == 32 && count.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && (count.imm.value.u & 31);
@@ -2342,7 +2399,8 @@ namespace bjit::translate
                         if (category == ZYDIS_CATEGORY_LOGICAL && (f->undefined & ZYDIS_CPUFLAG_AF))
                             live &= ~ZYDIS_CPUFLAG_AF;
                     }
-                    live |= f->tested;
+                    if (!after[i].Select)
+                        live |= f->tested;
                 }
                 if (after[i].Branch)
                     live = 0;

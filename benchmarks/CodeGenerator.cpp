@@ -613,6 +613,20 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::esi);
             a.add(x86::esp, 36);
         }) });
+        named.push_back({ &program.Select, generator.Kernel([&]
+        {
+            a.push(63);
+            a.mov(x86::esi, x86::ecx);
+            a.and_(x86::esi, 127);
+            a.cmp(x86::esi, x86::dword_ptr(x86::esp));
+            a.cmovg(x86::esi, x86::dword_ptr(x86::esp));
+            a.cmp(x86::esi, 63);
+            a.setl(x86::dl);
+            a.movzx(x86::edx, x86::dl);
+            a.add(x86::ebx, x86::edx);
+            a.add(x86::ebx, x86::esi);
+            a.pop(x86::edi);
+        }) });
         const Label doubled = generator.Small(0);
         named.push_back({ &program.CallDirect, generator.Kernel([&]
         {
