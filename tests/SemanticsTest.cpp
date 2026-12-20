@@ -536,6 +536,31 @@ namespace bjit::tests
             Expect("guard fallthrough", in, 0x10000, guards, { { 1, 0x12, 0xffffffff, 0 }, 0x85, AllFlags, 0x10000 });
         });
 
+        const TestCase ScheduledBranches("A branch after guest moves tests the original result and retains sign and parity", []
+        {
+            const auto check = [](x86::Assembler& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::eax, x86::eax);
+                a.mov(x86::al, 1);
+                a.jz(done);
+                a.test(x86::bl, x86::bl);
+                a.mov(x86::ebx, 0);
+                a.jnz(done);
+                a.cmp(x86::edx, 3);
+                a.push(x86::eax);
+                a.pop(x86::edx);
+                a.jz(done);
+                a.add(x86::ecx, 1);
+                a.bind(done);
+            };
+            Expect("scheduled zero", { 0, 0x80, 0, 0 }, 0, check, { { 1, 0x80, 0, 0 }, 0x44, AllFlags });
+            Expect("scheduled negative", { 2, 0x80, 0, 0 }, 0, check, { { 1, 0, 0, 0 }, 0x80, AllFlags });
+            Expect("scheduled parity", { 2, 3, 0, 0 }, 0, check, { { 1, 0, 0, 0 }, 4, AllFlags });
+            Expect("scheduled comparison", { 2, 0, 0, 3 }, 0, check, { { 1, 0, 0, 1 }, 0x44, AllFlags });
+            Expect("scheduled fallthrough", { 2, 0, 0, 0 }, 0, check, { { 1, 0, 1, 1 }, 0, AllFlags });
+        });
+
         const TestCase Bits("BT, BTS, BTR, BTC, BSF, BSR and BSWAP leave i386 results and flags", []
         {
             Expect("bt eax, 5", { 0x20, 0, 0, 0 }, 0, [](A& a)

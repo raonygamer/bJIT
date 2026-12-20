@@ -137,6 +137,12 @@ namespace bjit::benchmarks
                 if (value > 1 && value < 63)
                     ebx += value;
             }) },
+                { "scheduled guards", &Program::Scheduled, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx & 63;
+                if (value && value < 32 && value != 15)
+                    ebx += value + 1;
+            }) },
                 { "call direct", &Program::CallDirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
                 ebx += ebx;

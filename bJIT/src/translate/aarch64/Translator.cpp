@@ -5,6 +5,7 @@
 #include "translate/EncodingErrors.hpp"
 #include "translate/WatchTable.hpp"
 #include "translate/WritePlan.hpp"
+#include "translate/aarch64/Branches.hpp"
 #include "translate/aarch64/Registers.hpp"
 
 #include <bjit/guest/Machine.hpp>
@@ -181,6 +182,7 @@ namespace bjit::translate
         /// How a guest instruction makes its flags available.
         struct FlagPlan
         {
+            bool SaveResult;                ///< Keep a comparison across intervening instructions.
             unsigned Live;                  ///< Output flags needed in guest registers.
             std::optional<CondCode> Branch; ///< A jump using the preceding comparison directly.
         };
@@ -334,6 +336,13 @@ namespace bjit::translate
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
                     Direct(exit.Address, false);
                 }
+                for (const auto& exit : nonzeroExits)
+                {
+                    a.bind(exit.Slot);
+                    a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                    StoreResult(exit.Value, exit.Width, true);
+                    Direct(exit.Address, false);
+                }
                 for (const auto& exit : floatExits)
                 {
                     a.bind(exit.Slot);
@@ -393,6 +402,7 @@ namespace bjit::translate
                 rewrite = action;
                 flagsLive = live.Live;
                 directBranch = live.Branch;
+                saveResult = live.SaveResult;
                 const auto& ins = decoded[index];
                 if (EndsBlock(ins.Instruction) || rewrite.Kind != StackForwarding::Rewrite::None)
                     scalarXmm.reset();
@@ -464,6 +474,15 @@ namespace bjit::translate
                 guest::Address Address; ///< Direct successor.
             };
 
+            /// A nonzero TEST result still supplies sign and parity on exit.
+            struct TestExit
+            {
+                Label Slot;             ///< Branch target.
+                guest::Address Address; ///< Guest destination.
+                Gp Value;               ///< Original test value.
+                unsigned Width;         ///< Tested width.
+            };
+
             /// A guest continuation which may be invalidated.
             struct Check
             {
@@ -495,6 +514,9 @@ namespace bjit::translate
             WritePlan marks;                             ///< Coalesced stores.
             StackForwarding::Action rewrite;             ///< T2 plan.
             std::optional<CondCode> directBranch;        ///< Branch before packing flags.
+            bool saveResult = false;                     ///< The result must survive guest moves.
+            unsigned comparisonWidth = 0;                ///< TEST operand width.
+            std::vector<TestExit> nonzeroExits;          ///< Taken TEST/JNZ paths.
             Gp comparison;                               ///< Integer result consumed by an adjacent JZ.
             std::vector<Link> equalExits;                ///< Taken paths that need the flags for equality.
             std::vector<Link> floatExits;                ///< Taken paths that need FCMP converted.
@@ -885,24 +907,36 @@ namespace bjit::translate
             /// @param bits Operation width.
             void ResultFlags(Gp value, unsigned bits)
             {
+                comparisonWidth = bits;
                 comparison = value;
-                if (flagsLive & (ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_ZF))
+                if (saveResult && value.id() != FlagResult.id())
                 {
-                    // Keep the two halves independent for BSF, SAHF and imported
-                    // flags. An ordinary result supplies both in one instruction.
-                    if (bits < 32 && (flagsLive & ZYDIS_CPUFLAG_SF))
-                    {
-                        a.sbfx(FlagResult, value, 0, bits);
-                        value = FlagResult;
-                    }
-                    // X10 may still hold the high carry bits of a wide intermediate.
-                    if (value.id() == w10.id() && bits == 32)
-                    {
-                        a.mov(FlagResult, value);
-                        value = FlagResult;
-                    }
-                    a.orr(FlagResult.x(), value.x(), value.x(), lsl(32));
+                    a.mov(FlagResult, value);
+                    comparison = FlagResult;
                 }
+                if (flagsLive & (ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_ZF))
+                    StoreResult(value, bits, flagsLive & ZYDIS_CPUFLAG_SF);
+            }
+
+            /// @param value Result to use for zero and parity.
+            /// @param bits Operand width.
+            /// @param sign Whether to retain the sign of a narrow result.
+            void StoreResult(Gp value, unsigned bits, bool sign)
+            {
+                // Keep the two halves independent for BSF, SAHF and imported
+                // flags. An ordinary result supplies both in one instruction.
+                if (bits < 32 && sign)
+                {
+                    a.sbfx(FlagResult, value, 0, bits);
+                    value = FlagResult;
+                }
+                // X10 may still hold the high carry bits of a wide intermediate.
+                if (value.id() == w10.id() && bits == 32)
+                {
+                    a.mov(FlagResult, value);
+                    value = FlagResult;
+                }
+                a.orr(FlagResult.x(), value.x(), value.x(), lsl(32));
             }
 
             /// Adds or subtracts into W10. A 64-bit result retains carry or borrow
@@ -1029,6 +1063,13 @@ namespace bjit::translate
                 const auto taken = next + std::uint32_t(args[0].imm.value.s);
                 if (directBranch)
                 {
+                    if (*directBranch == CondCode::kNE)
+                    {
+                        const auto target = a.new_label();
+                        nonzeroExits.push_back({ target, taken, comparison, comparisonWidth });
+                        a.cbnz(comparison, target);
+                        return;
+                    }
                     const bool equal = *directBranch == CondCode::kEQ;
                     auto& exits = equal ? equalExits : floatExits;
                     const auto exit = std::ranges::find(exits, taken, &Link::Address);
@@ -2121,6 +2162,30 @@ namespace bjit::translate
             Stop(guest::StopReason::UnsupportedInstruction, ins.Address);
         }
 
+        /// @param inputs A comparison and the moves before its branch.
+        /// @return Whether to protect the result from register or scratch writes.
+        bool SaveComparison(std::span<const DecodedInstruction> inputs)
+        {
+            if (inputs.size() == 1)
+                return false;
+            const auto& operand = inputs.front().Operands[0];
+            if (operand.type != ZYDIS_OPERAND_TYPE_REGISTER || operand.size != 32)
+                return true;
+            // Only a full register can be consumed directly. A partial write
+            // to that register also invalidates the original test value.
+            for (const auto& move : inputs.subspan(1))
+            {
+                for (unsigned i = 0; i < move.Instruction.operand_count; ++i)
+                {
+                    const auto& arg = move.Operands[i];
+                    if (arg.type == ZYDIS_OPERAND_TYPE_REGISTER && (arg.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) &&
+                        ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LEGACY_32, arg.reg.value) == operand.reg.value)
+                        return true;
+                }
+            }
+            return false;
+        }
+
         /// @param block Unmodified guest instruction boundaries.
         /// @param debug Whether every boundary may read EFLAGS.
         /// @return Output flags needed before the next unconditional overwrite.
@@ -2140,8 +2205,11 @@ namespace bjit::translate
                     const auto op = prev.Instruction.mnemonic;
                     if (!prev.Ruled && (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS))
                         after[i].Branch = FloatCondition(instruction.mnemonic);
-                    else if (!prev.Ruled && instruction.mnemonic == ZYDIS_MNEMONIC_JZ && (op == ZYDIS_MNEMONIC_TEST || op == ZYDIS_MNEMONIC_CMP))
-                        after[i].Branch = CondCode::kEQ;
+                    else if (const auto source = aarch64::IntegerComparison(block.first(i + 1)))
+                    {
+                        after[i].Branch = instruction.mnemonic == ZYDIS_MNEMONIC_JZ ? CondCode::kEQ : CondCode::kNE;
+                        after[*source].SaveResult = SaveComparison(block.subspan(*source, i - *source));
+                    }
                 }
                 if (debug || ins.Ruled || EndsBlock(instruction))
                 {
