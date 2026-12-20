@@ -41,16 +41,18 @@ namespace bjit
     {
         /// Where the guest's 4 GB end: translated code lives above.
         constexpr std::uint64_t GuestSpaceEnd = 0x100000000;
+#if !defined(__aarch64__)
         /// How large the range of translated code is: within a direct branch's reach of
         /// bJIT's own code around it.
         constexpr std::uint64_t CodeReach = guest::Arena::CodeReach;
 
         // The range is strict: BlockLinker links blocks only with rel32 jumps.
         static_assert(CodeReach < 0x80000000);
+#endif
 
         /// Where translated code is placed. It is the host's, so it may live anywhere except
         /// where the guest expects its own memory: everything below 4 GB is the guest's.
-        /// Within that, it is placed around bJIT's helpers, in a range shorter than a direct
+        /// On AMD64, it is placed around bJIT's helpers, in a range shorter than a direct
         /// branch reaches (rel32's 2 GB), so that blocks reach each other and the execution
         /// stubs with direct branches. In a process that loads bJIT below 4 GB the range is
         /// kept above it, and calls to the helpers go through absolute addresses.
@@ -58,10 +60,18 @@ namespace bjit
         /// @return AsmJit's allocator settings for that range.
         asmjit::JitAllocator::CreateParams GetCodeAllocatorParams() noexcept
         {
+#if defined(__aarch64__)
+            // Calls and links carry full addresses, so the amd64 rel32 window
+            // would only constrain placement on a fragmented Android process.
+            // Stay within the address space of a 39-bit AArch64 kernel.
+            const std::uint64_t start = GuestSpaceEnd;
+            const std::uint64_t end = std::uint64_t{ 1 } << 39;
+#else
             const auto anchor = reinterpret_cast<std::uintptr_t>(&GetCodeAllocatorParams);
             const std::uint64_t half = CodeReach / 2;
             const std::uint64_t start = anchor > GuestSpaceEnd + half ? anchor - half : GuestSpaceEnd;
             const std::uint64_t end = start + CodeReach;
+#endif
 
             asmjit::JitAllocator::CreateParams params;
             params.options = asmjit::JitAllocatorOptions::kStrictAddressRange;
