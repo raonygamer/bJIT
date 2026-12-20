@@ -597,6 +597,22 @@ namespace bjit::benchmarks
             a.cmp(x86::esi, 32);
             a.jl(loop);
         }) });
+        named.push_back({ &program.ByteScan, generator.Kernel([&]
+        {
+            const auto loop = a.new_label();
+            a.push(0);
+            for (int i = 0; i < 8; ++i)
+                a.push(-1);
+            a.mov(x86::esi, x86::esp);
+            a.bind(loop);
+            a.mov(x86::dl, x86::byte_ptr(x86::esi));
+            a.inc(x86::esi);
+            a.test(x86::dl, x86::dl);
+            a.jnz(loop);
+            a.sub(x86::esi, x86::esp);
+            a.add(x86::ebx, x86::esi);
+            a.add(x86::esp, 36);
+        }) });
         const Label doubled = generator.Small(0);
         named.push_back({ &program.CallDirect, generator.Kernel([&]
         {

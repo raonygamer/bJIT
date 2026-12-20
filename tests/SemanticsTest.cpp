@@ -591,6 +591,36 @@ namespace bjit::tests
             }, { { 0xffffffff, 0, 0, 0 }, 0x44, AllFlags });
         });
 
+        const TestCase RegisterTestLoops("Register test loops use the selected byte or word and expose the exit flags", []
+        {
+            Expect("high byte loop", { 0x1234fc56, 0, 0, 0 }, 0, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.inc(x86::ebx);
+                a.add(x86::eax, 256);
+                a.test(x86::ah, x86::ah);
+                a.jnz(loop);
+            }, { { 0x12350056, 4, 0, 0 }, 0x44, AllFlags });
+            Expect("word loop", { 0x1234fffc, 0, 0, 0 }, 0, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.inc(x86::eax);
+                a.test(x86::ax, x86::ax);
+                a.jnz(loop);
+            }, { { 0x12350000, 0, 0, 0 }, 0x44, AllFlags });
+            Expect("string loop", { Buffer, 0x11223344, 0, 0 }, 0x00ff0180, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.mov(x86::bl, x86::byte_ptr(x86::eax));
+                a.inc(x86::eax);
+                a.test(x86::bl, x86::bl);
+                a.jnz(loop);
+            }, { { Buffer + 4, 0x11223300, 0, 0 }, 0x44, AllFlags, 0x00ff0180 });
+        });
+
         const TestCase Bits("BT, BTS, BTR, BTC, BSF, BSR and BSWAP leave i386 results and flags", []
         {
             Expect("bt eax, 5", { 0x20, 0, 0, 0 }, 0, [](A& a)

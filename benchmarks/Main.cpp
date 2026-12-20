@@ -147,6 +147,10 @@ namespace bjit::benchmarks
             {
                 return iterations * (31u * 32 / 2);
             } },
+                { "byte scan 32", &Program::ByteScan, n(5e6), [](std::uint32_t iterations)
+            {
+                return iterations * 33;
+            } },
                 { "call direct", &Program::CallDirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
                 ebx += ebx;

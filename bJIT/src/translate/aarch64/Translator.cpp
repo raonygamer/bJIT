@@ -1092,7 +1092,15 @@ namespace bjit::translate
                         const auto reg = Register(operands[0].reg.value);
                         a.add(reg, reg, 1);
                     }
-                    WordArithmetic(operation, operands[0], operands[1]);
+                    if (operation == ZYDIS_MNEMONIC_TEST)
+                    {
+                        const auto value = Read(operands[0], w8);
+                        a.tst(value, value);
+                        ClearLogicFlags();
+                        StoreResult(value, operands[0].size, true);
+                    }
+                    else
+                        WordArithmetic(operation, operands[0], operands[1]);
                     const auto done = a.new_label();
                     a.b(arm::negate_cond(*loopCondition), done);
                     a.br(x16);
@@ -1253,6 +1261,15 @@ namespace bjit::translate
                 const auto& src = args[1];
                 const unsigned bits = dst.size;
                 const bool mem = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
+                if (loopCondition && op == ZYDIS_MNEMONIC_TEST)
+                {
+                    const auto reg = Register(dst.reg.value);
+                    if (bits == 32)
+                        a.tst(reg, reg);
+                    else
+                        a.tst(reg, ((1u << bits) - 1) << ShiftOf(dst.reg.value));
+                    return;
+                }
                 if (!loopCondition && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
                 {
                     const auto value = Read(dst, w8);
@@ -2237,14 +2254,20 @@ namespace bjit::translate
             const auto& first = comparison.Operands[0];
             if (jump.Instruction.meta.category != ZYDIS_CATEGORY_COND_BR || jump.IsBarrier() || jump.Ruled ||
                 jump.GetNextAddress() + std::uint32_t(jump.Operands[0].imm.value.s) != block.front().Address ||
-                comparison.IsBarrier() || comparison.Ruled || first.type != ZYDIS_OPERAND_TYPE_REGISTER || first.size != 32)
+                comparison.IsBarrier() || comparison.Ruled || first.type != ZYDIS_OPERAND_TYPE_REGISTER)
                 return std::nullopt;
 
+            const auto& second = comparison.Operands[1];
+            if (comparison.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && !(live & ArithmeticFlags) &&
+                second.type == ZYDIS_OPERAND_TYPE_REGISTER && first.reg.value == second.reg.value && jump.Instruction.mnemonic == ZYDIS_MNEMONIC_JNZ)
+                return CondCode::kNE;
+            if (first.size != 32)
+                return std::nullopt;
             if (comparison.Instruction.mnemonic == ZYDIS_MNEMONIC_DEC && jump.Instruction.mnemonic == ZYDIS_MNEMONIC_JNZ && !(live & (ArithmeticFlags & ~ZYDIS_CPUFLAG_CF)))
                 return CondCode::kNE;
 
             // A memory operand could change between the compare and a miss.
-            const auto type = comparison.Operands[1].type;
+            const auto type = second.type;
             if (comparison.Instruction.mnemonic != ZYDIS_MNEMONIC_CMP || (live & ArithmeticFlags) ||
                 (type != ZYDIS_OPERAND_TYPE_REGISTER && type != ZYDIS_OPERAND_TYPE_IMMEDIATE))
                 return std::nullopt;

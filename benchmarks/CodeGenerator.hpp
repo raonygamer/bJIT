@@ -32,6 +32,7 @@ namespace bjit::benchmarks
         guest::Address IntegerGuards = 0;    ///< Zero and sentinel checks with a common exit.
         guest::Address Scheduled = 0;        ///< Guards with register moves before the branch.
         guest::Address CountUp = 0;          ///< A signed compare and branch over 32 additions.
+        guest::Address ByteScan = 0;         ///< Read bytes through a zero terminator.
         guest::Address CallDirect = 0;       ///< A micro kernel: a call to a small function and its return.
         guest::Address CallIndirect = 0;     ///< A micro kernel: a call through a table of 16 small functions.
         guest::Address StringCopy = 0;       ///< A micro kernel: rep movsd of 64 dwords, within 4 MB.
