@@ -544,6 +544,25 @@ namespace bjit::tests
         /// PF may cross a block link before a condition or a flags transfer reads it.
         const TestCase DeferredParity("Parity survives branch, stack and flags transfers", []
         {
+            Expect("zero, sign and parity are independent", { 0, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.push(0xc2);
+                a.popfd();
+                a.setz(x86::bl);
+                a.sets(x86::bh);
+                a.setnp(x86::dl);
+                a.lahf();
+            }, { { 0xc200, 0x101, 0, 1 }, 0xc0, AllFlags });
+            Expect("negative byte through test and signed branch", { 0x8100, 0, 0, 0 }, 0, [](A& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::ah, x86::ah);
+                a.jle(done);
+                a.mov(x86::ecx, 1);
+                a.bind(done);
+                a.setp(x86::bl);
+                a.setnz(x86::dl);
+            }, { { 0x8100, 1, 0, 1 }, 0x84, AllFlags });
             Expect("even low byte across a link", { 0x103, 0, 0, 0 }, 0, [](A& a)
             {
                 const auto taken = a.new_label();

@@ -46,14 +46,14 @@ namespace bjit::execute
                 if (traits.KeepFlags)
                 {
                     a.ldr(Flags, Field(offsetof(ThreadContext, EFLAGS)));
-                    LoadParity(a);
+                    LoadResult(a);
                 }
                 a.ldrh(Control, Field(offsetof(ThreadContext, FPUControl)));
                 a.ldrh(Status, Field(offsetof(ThreadContext, FPUStatus)));
             }
             else
             {
-                PackParity(a);
+                PackResult(a);
                 a.str(Flags, Field(offsetof(ThreadContext, EFLAGS)));
                 a.strh(Control, Field(offsetof(ThreadContext, FPUControl)));
                 a.strh(Status, Field(offsetof(ThreadContext, FPUStatus)));
