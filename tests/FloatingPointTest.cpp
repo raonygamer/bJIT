@@ -407,6 +407,29 @@ namespace bjit::tests
             }, { 3, 1, 1, 2, 2, 3, 1, 1, 2, 3, 8, 5, 7, 5, 6, 8 });
         });
 
+        const TestCase ScalarStores("Adjacent scalar stores retain address order and forward the last lane", []
+        {
+            Expect("stack store pairs", { 1, 2, 3 }, [](A& a)
+            {
+                a.movss(x86::xmm0, In(0));
+                a.movss(x86::xmm1, In(1));
+                a.movss(x86::xmm2, In(2));
+                a.sub(x86::esp, 16);
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                a.movss(x86::dword_ptr(x86::esp, 4), x86::xmm0);
+                a.movss(x86::dword_ptr(x86::esp, 12), x86::xmm1);
+                a.movss(x86::dword_ptr(x86::esp, 8), x86::xmm2);
+                a.movss(x86::xmm3, x86::dword_ptr(x86::esp, 8));
+                a.movss(Out(4), x86::xmm3);
+                for (int i = 0; i < 4; ++i)
+                {
+                    a.mov(x86::eax, x86::dword_ptr(x86::esp, i * 4));
+                    a.mov(Out(i), x86::eax);
+                }
+                a.add(x86::esp, 16);
+            }, { 1, 1, 3, 2, 3 });
+        });
+
         const TestCase SignMasks("MOVMSKPS and PMOVMSKB preserve lane order and ignore payload bits", []
         {
             for (unsigned lane = 0; lane < 16; ++lane)

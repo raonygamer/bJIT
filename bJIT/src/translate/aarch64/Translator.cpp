@@ -456,9 +456,9 @@ namespace bjit::translate
             /// Begins one guest instruction at an observer or optimization boundary.
             /// @param at Instruction index.
             /// @param plan Store marking plan.
-            /// @param action T2 action.
+            /// @param actions T2 stack rewrites for this block.
             /// @param live Flags needed after the instruction.
-            void Begin(unsigned at, WritePlan plan, StackForwarding::Action action, FlagPlan live)
+            void Begin(unsigned at, WritePlan plan, std::span<const StackForwarding::Action> actions, FlagPlan live)
             {
                 index = at;
                 // X17 is available between transfers. A call, hook or rule
@@ -466,7 +466,8 @@ namespace bjit::translate
                 if (at && (EndsBlock(decoded[at - 1].Instruction) || decoded[at - 1].IsBarrier() || decoded[at - 1].Ruled))
                     globalAddress.reset();
                 marks = plan;
-                rewrite = action;
+                rewrite = actions.empty() ? StackForwarding::Action{} : actions[at];
+                nextRewrite = at + 1 < actions.size() && actions[at + 1].Kind != StackForwarding::Rewrite::None;
                 flagsLive = live.Live;
                 directBranch = live.Branch;
                 nativeBranch = live.Native;
@@ -2568,6 +2569,10 @@ namespace bjit::translate
             /// @return The source as a double.
             Vec ReadFP(const ZydisDecodedOperand& operand, bool integer, Vec out = d28);
 
+            bool nextRewrite = false; ///< The next instruction has a stack forwarding action.
+            unsigned pairedStore = 0; ///< Index of a store already emitted by the preceding STP.
+            /// @return Whether a pair shares a native stack store.
+            bool StorePair();
             unsigned scalarStore = 0; ///< Index following an emitted scalar store.
             Vec storedLane;           ///< Register containing the stored bits.
             /// @param load Candidate scalar read from the guest stack.
@@ -3481,7 +3486,7 @@ namespace bjit::translate
         {
             const auto& ins = decoded[i];
             errors.Current = ins.Address;
-            builder.Begin(i, marks[i], actions.empty() ? StackForwarding::Action{} : actions[i], live[i]);
+            builder.Begin(i, marks[i], actions, live[i]);
             if (ins.Hooked || options.Debug)
             {
                 const auto start = builder.Position();
@@ -3735,6 +3740,37 @@ namespace bjit::translate
         return false;
     }
 
+    bool BlockBuilder::StorePair()
+    {
+        if (pairedStore && pairedStore == index)
+            return true;
+        if (!block.T2 || block.Debug || index + 1 == decoded.size() || rewrite.Kind != StackForwarding::Rewrite::None || nextRewrite)
+            return false;
+        const auto slot = [](const DecodedInstruction& ins)
+        {
+            const auto& dst = ins.Operands[0];
+            return !ins.IsBarrier() && !ins.Ruled && ins.Instruction.mnemonic == ZYDIS_MNEMONIC_MOVSS &&
+                   ins.Instruction.address_width == 32 && dst.type == ZYDIS_OPERAND_TYPE_MEMORY && dst.size == 32 &&
+                   dst.mem.segment == ZYDIS_REGISTER_SS && dst.mem.base == ZYDIS_REGISTER_ESP && dst.mem.index == ZYDIS_REGISTER_NONE;
+        };
+        const auto& first = decoded[index];
+        const auto& second = decoded[index + 1];
+        if (!slot(first) || !slot(second))
+            return false;
+        const auto x = first.Operands[0].mem.disp.value;
+        const auto y = second.Operands[0].mem.disp.value;
+        const auto lower = std::min(x, y);
+        if ((x != y + 4 && y != x + 4) || lower % 4 || lower < -256 || lower > 252)
+            return false;
+        const auto low = VectorRegister((x < y ? first : second).Operands[1]).s();
+        const auto high = VectorRegister((x < y ? second : first).Operands[1]).s();
+        if (based)
+            a.add(x13, Base, ESP.x());
+        a.stp(low, high, ptr(based ? x13 : ESP.x(), static_cast<std::int32_t>(lower)));
+        pairedStore = index + 1;
+        return true;
+    }
+
     std::optional<Vec> BlockBuilder::ForwardScalar(const ZydisDecodedOperand& load) const
     {
         if (!scalarStore || index - scalarStore > 1 || !block.T2 || block.Debug || decoded[index].IsBarrier() || decoded[index].Ruled ||
@@ -3969,6 +4005,13 @@ namespace bjit::translate
         case ZYDIS_MNEMONIC_MOVHPS:
             if (store)
             {
+                if (dst.size == 32)
+                {
+                    scalarStore = index + 1;
+                    storedLane = in.s();
+                    if (StorePair())
+                        return true;
+                }
                 const auto address = Access(dst, true);
                 if (op == ZYDIS_MNEMONIC_MOVHPS)
                 {
@@ -3978,8 +4021,6 @@ namespace bjit::translate
                 else if (dst.size == 32)
                 {
                     a.str(in.s(), address);
-                    scalarStore = index + 1;
-                    storedLane = in.s();
                 }
                 else if (dst.size == 64)
                 {

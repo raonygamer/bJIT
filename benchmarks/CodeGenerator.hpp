@@ -70,6 +70,7 @@ namespace bjit::benchmarks
         guest::Address SSE = 0;              ///< A micro kernel: scalar single-precision multiply and add.
         guest::Address SignMask = 0;         ///< Extract four packed float sign bits.
         guest::Address ByteSignMask = 0;     ///< Extract sixteen byte sign bits.
+        guest::Address ScalarStores = 0;     ///< Adjacent scalar arguments on the stack.
         guest::Address Clamp = 0;            ///< Scalar stack value and two bounds.
         guest::Address ScalarChain = 0;      ///< Scalar arithmetic starting with cleared upper lanes.
         guest::Address StackBroadcast = 0;   ///< Scalar stack temporary reloaded through a pointer.
