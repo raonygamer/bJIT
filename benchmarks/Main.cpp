@@ -320,6 +320,11 @@ namespace bjit::benchmarks
             {
                 ebx += ecx;
             }) },
+                { "return frame", &Program::FrameReturn, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += ecx;
+            }) },
+                { "return pair", &Program::PairReturn, n(50e6), CallOne },
                 { "call direct", &Program::CallDirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
                 ebx += ebx;

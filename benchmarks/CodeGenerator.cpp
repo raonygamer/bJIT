@@ -897,6 +897,31 @@ namespace bjit::benchmarks
             a.call(doubled);
             a.add(x86::ebx, x86::eax);
         }) });
+        const Label frameReturn = a.new_label();
+        a.align(AlignMode::kCode, 16);
+        a.bind(frameReturn);
+        a.push(x86::ebp);
+        a.mov(x86::ebp, x86::esp);
+        a.mov(x86::eax, x86::dword_ptr(x86::ebp, 8));
+        a.mov(x86::esp, x86::ebp);
+        a.pop(x86::ebp);
+        a.ret(4);
+        named.push_back({ &program.FrameReturn, generator.Kernel([&]
+        {
+            a.push(x86::ecx);
+            a.call(frameReturn);
+            a.add(x86::ebx, x86::eax);
+        }) });
+        const Label pairReturn = a.new_label();
+        a.align(AlignMode::kCode, 16);
+        a.bind(pairReturn);
+        a.push(x86::edi);
+        a.push(x86::esi);
+        a.lea(x86::eax, x86::ptr(x86::eax, 1));
+        a.pop(x86::esi);
+        a.pop(x86::edi);
+        a.ret();
+        named.push_back({ &program.PairReturn, generator.Caller(pairReturn) });
         named.push_back({ &program.CallDirect, generator.Kernel([&]
         {
             a.mov(x86::eax, x86::ebx);

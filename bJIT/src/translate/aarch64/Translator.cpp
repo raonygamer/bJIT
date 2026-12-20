@@ -346,12 +346,15 @@ namespace bjit::translate
                 Flush();
                 if (inRule)
                     LoadResult(a);
-                if (!based && 4 + release <= 255)
-                    a.ldr(Target, ptr_post(ESP.x(), 4 + release));
-                else
+                if (!returnReady)
                 {
-                    a.ldr(Target, ptr(Base, x4));
-                    Offset(ESP, ESP, 4 + release);
+                    if (!based && 4 + release <= 255)
+                        a.ldr(Target, ptr_post(ESP.x(), 4 + release));
+                    else
+                    {
+                        a.ldr(Target, ptr(Base, x4));
+                        Offset(ESP, ESP, 4 + release);
+                    }
                 }
                 a.ret(x30);
                 ended = true;
@@ -616,6 +619,7 @@ namespace bjit::translate
             std::optional<CondCode> nativeBranch;        ///< Native condition with complete guest flags.
             std::optional<CondCode> directBranch;        ///< Branch before packing flags.
             Label startLabel;                            ///< Direct entry for a linked loop.
+            bool returnReady = false;                    ///< The final POP also loaded the return address.
             bool pendingMask = false;                    ///< A following AND consumes the subtraction condition.
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
@@ -1066,6 +1070,34 @@ namespace bjit::translate
                 else
                     a.str(value, Stack(-4));
                 Adjust(-4, commit);
+            }
+
+            /// A final POP and near RET consume adjacent stack words. The
+            /// return address must still reach the caller in X17.
+            /// @param result Register restored by POP.
+            /// @return Whether POP consumed the return address and committed ESP.
+            bool PopReturn(Gp result)
+            {
+                if (based || index + 1 >= decoded.size() || !CanMergeStack(decoded[index]))
+                    return false;
+                const auto& next = decoded[index + 1];
+                const auto& ret = next.Instruction;
+                if (next.IsBarrier() || next.Ruled || ret.mnemonic != ZYDIS_MNEMONIC_RET || ret.meta.branch_type != ZYDIS_BRANCH_TYPE_NEAR || ret.operand_width != 32)
+                    return false;
+                const int advance = 8 + (ret.operand_count_visible ? std::uint16_t(next.Operands[0].imm.value.u) : 0);
+                // Pair the loads when LDP can advance ESP as well. After
+                // several pops keep independent offsets from the original ESP.
+                if (!pending && advance <= 252 && !(advance & 3))
+                    a.ldp(result, Target, ptr_post(ESP.x(), advance));
+                else
+                {
+                    a.ldr(result, Stack(0));
+                    a.ldr(Target, Stack(4));
+                    Offset(ESP, ESP, pending + advance);
+                }
+                Adjust(4, true);
+                returnReady = true;
+                return true;
             }
 
             /// Restores the register convention before another block or observer.
@@ -3197,6 +3229,8 @@ namespace bjit::translate
                 }
                 if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.reg.value != ZYDIS_REGISTER_ESP)
                 {
+                    if (PopReturn(Register(dst.reg.value)))
+                        return;
                     const bool commit = !based && pending == 0 && EndsStackRun();
                     const auto slot = commit ? ptr_post(ESP.x(), 4) : Stack(0);
                     a.ldr(Register(dst.reg.value), slot);

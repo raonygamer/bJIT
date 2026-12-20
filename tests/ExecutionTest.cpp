@@ -63,6 +63,29 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
         });
 
+        const TestCase RestoreAndReturn("POP before RET restores the saved value and discards the argument", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x89, 0xE2,                   // mov edx, esp
+                0x6A, 0x09,                   // push 9
+                0xE8, 0x03, 0x00, 0x00, 0x00, // call callee
+                0x29, 0xE2,                   // sub edx, esp
+                0xC3,                         // ret
+                0x6A, 0x07,                   // callee: push 7
+                0x8B, 0x44, 0x24, 0x08,       // mov eax, [esp+8]
+                0x59,                         // pop ecx
+                0xC2, 0x04, 0x00,             // ret 4
+            };
+            const auto stop = Run(Code);
+            if (!stop)
+                return;
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 9);
+            BJIT_CHECK(stop->Registers.ECX == 7);
+            BJIT_CHECK(stop->Registers.EDX == 0);
+            BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
+        });
+
         const TestCase Loop("LOOP and conditional branches follow i386 semantics", []
         {
             constexpr std::uint8_t Code[] = {
