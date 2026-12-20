@@ -3145,30 +3145,20 @@ namespace bjit::translate
                 a.tst(Flags, 0x400);
                 a.mov(w15, bits / 8);
                 a.cneg(w15, w15, CondCode::kNE);
+                if (scan || store)
+                    a.ubfx(w8, w0, 0, bits);
                 a.bind(loop);
                 if (load || copy || compare)
-                {
                     Load(w8, ptr(Base, x6), bits);
-                }
-                else
-                {
-                    a.ubfx(w8, w0, 0, bits);
-                }
                 if (load)
-                {
                     a.bfi(w0, w8, 0, bits);
-                }
                 if (store || copy)
                 {
                     Store(w8, ptr(Base, x7), bits);
                     Mark(ins.Operands[0], w7);
                 }
                 if (compare || scan)
-                {
                     Load(w9, ptr(Base, x7), bits);
-                    flagsLive |= ZYDIS_CPUFLAG_ZF;
-                    Arithmetic(w8, w9, bits, true);
-                }
                 if (load || copy || compare)
                 {
                     a.add(w6, w6, w15);
@@ -3177,20 +3167,25 @@ namespace bjit::translate
                 {
                     a.add(w7, w7, w15);
                 }
-                if (rep)
+                if (compare || scan)
+                {
+                    if (rep)
+                    {
+                        // Only equality controls repetition. When ECX reaches
+                        // zero, supply the opposite condition to end the loop.
+                        const bool unequal = inst.attributes & ZYDIS_ATTRIB_HAS_REPNE;
+                        a.subs(w1, w1, 1);
+                        a.ccmp(w8, w9, unequal ? 4 : 0, CondCode::kNE);
+                        a.b(unequal ? CondCode::kNE : CondCode::kEQ, loop);
+                    }
+                    // Only the last pair contributes to the guest flags.
+                    // A zero initial count skips this along with the loads.
+                    if (flagsLive)
+                        Arithmetic(w8, w9, bits, true);
+                }
+                else if (rep)
                 {
                     a.sub(w1, w1, 1);
-                    if (compare || scan)
-                    {
-                        if (inst.attributes & ZYDIS_ATTRIB_HAS_REPNE)
-                        {
-                            a.cbz(FlagResult, done);
-                        }
-                        else
-                        {
-                            a.cbnz(FlagResult, done);
-                        }
-                    }
                     a.cbnz(w1, loop);
                 }
                 a.bind(done);

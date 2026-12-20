@@ -219,6 +219,11 @@ namespace bjit::benchmarks
                 const auto next = (ebx & ~255u) | ((ebx + 1) & 255);
                 ebx = (next ^ overflow) + ecx;
             }) },
+                { "compare equal", &Program::EqualBytes, n(40e6), std::identity{} },
+                { "compare different", &Program::DifferentBytes, n(40e6), [](std::uint32_t iterations)
+            {
+                return iterations * 10;
+            } },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;

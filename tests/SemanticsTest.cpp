@@ -1933,6 +1933,30 @@ namespace bjit::tests
                 a.mov(x86::ebx, x86::esi);
                 a.mov(x86::edx, x86::edi);
             }, { { 0, Buffer + 3, 1, Buffer + 0x13 }, 1, AllFlags, 0x44332211 });
+            Expect("zero count keeps flags without loading", { 0, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::esi, 0);
+                a.mov(x86::edi, 0);
+                a.cmp(x86::eax, 1);
+                a.rep().cmpsb();
+            }, { {}, 0x95, AllFlags | 16 });
+            Expect("backwards REPE stops at the first difference", { 0, 0, 4, 0 }, 0x44332211, [](A& a)
+            {
+                a.mov(x86::dword_ptr(Buffer + 4), 0x44332111);
+                a.mov(x86::esi, Buffer + 3);
+                a.mov(x86::edi, Buffer + 7);
+                a.std();
+                a.rep().cmpsb();
+                a.cld();
+                a.mov(x86::ebx, x86::esi);
+                a.mov(x86::edx, x86::edi);
+            }, { { 0, Buffer, 1, Buffer + 4 }, 0, AllFlags | 16, 0x44332211 });
+            Expect("REPNE match on the final byte", { 0x44, 0, 4, 0 }, 0x44332211, [](A& a)
+            {
+                a.mov(x86::edi, Buffer);
+                a.repne().scasb();
+                a.mov(x86::edx, x86::edi);
+            }, { { 0x44, 0, 0, Buffer + 4 }, 0x44, AllFlags | 16, 0x44332211 });
             Expect("repne scasw", { 0x3344, 0, 8, 0 }, 0x44332211, [](A& a)
             {
                 a.mov(x86::dword_ptr(Buffer + 4), 0x88776655);

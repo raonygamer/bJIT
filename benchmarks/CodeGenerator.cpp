@@ -617,6 +617,24 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::eax);
             a.xor_(x86::ebx, x86::edi);
         }) });
+        // The second pointer either matches the first or starts one dword later.
+        for (const bool equal : { true, false })
+        {
+            named.push_back({ equal ? &program.EqualBytes : &program.DifferentBytes, generator.Kernel([&]
+            {
+                const auto done = a.new_label();
+                a.mov(x86::edx, x86::ecx);
+                a.lea(x86::esi, x86::ptr(offsets));
+                a.lea(x86::edi, x86::ptr(offsets, equal ? 0 : 4));
+                a.mov(x86::ecx, 9);
+                a.rep().cmpsb();
+                a.jz(done);
+                a.inc(x86::ebx);
+                a.bind(done);
+                a.lea(x86::ebx, x86::ptr(x86::ebx, x86::ecx, 0, 1));
+                a.mov(x86::ecx, x86::edx);
+            }) });
+        }
         named.push_back({ &program.MemoryRandom, generator.Kernel([&]
         {
             a.imul(x86::edi, x86::edi, 1664525);
