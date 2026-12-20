@@ -2062,11 +2062,22 @@ namespace bjit::translate
                     }
                     return;
                 }
-                if (!loopBranch && !selection && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
+                if (!loopBranch && !selection && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
                 {
-                    const auto value = Read(dst, w8);
-                    LogicResult(value, bits);
-                    return;
+                    const auto constant = std::uint32_t(src.imm.value.u) & (0xffffffffu >> (32 - bits));
+                    if (!constant)
+                    {
+                        LogicResult(Read(dst, w8), bits);
+                        return;
+                    }
+                    // A direct JZ needs equality alone. Compare the extracted
+                    // field with an immediate instead of aligning both inputs.
+                    if (!flagsLive && bits < 32 && arm::Utils::is_add_sub_imm(constant))
+                    {
+                        a.sub(FlagResult, Read(dst, w8), constant);
+                        ResultFlags(FlagResult, bits);
+                        return;
+                    }
                 }
                 if (op == ZYDIS_MNEMONIC_CMP || (bits == 32 && !(decoded[index].Instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK) &&
                                                  (op == ZYDIS_MNEMONIC_ADD || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_NEG)))
