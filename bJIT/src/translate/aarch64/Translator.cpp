@@ -708,6 +708,7 @@ namespace bjit::translate
             bool returnReady = false;                    ///< The final POP also loaded the return address.
             std::optional<std::uint8_t> complement;      ///< Source of a mask completed by the next NOT or AND.
             bool pendingMask = false;                    ///< A following AND consumes the subtraction condition.
+            unsigned wholeSet = 0;                       ///< Index of a SETcc that also clears the upper bytes.
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<LoopBranch> loopBranch;        ///< Native back edge.
@@ -1468,22 +1469,23 @@ namespace bjit::translate
             }
 
             /// @param code Low four bits of a condition opcode.
-            /// @return A zero or one in W12.
-            Gp Condition(unsigned code)
+            /// @param out Destination word.
+            /// @return A zero or one in the destination.
+            Gp Condition(unsigned code, Gp out = w12)
             {
                 if ((code & 14) == 4)
                 {
                     a.cmp(FlagResult, 0);
-                    a.cset(w12, code & 1 ? CondCode::kNE : CondCode::kEQ);
-                    return w12;
+                    a.cset(out, code & 1 ? CondCode::kNE : CondCode::kEQ);
+                    return out;
                 }
                 const auto [value, bit] = ConditionBit(code);
-                a.ubfx(bit >= 32 ? x12 : w12, value, bit, 1);
+                a.ubfx(bit >= 32 ? out.x() : out, value, bit, 1);
                 if (code & 1)
                 {
-                    a.eor(w12, w12, 1);
+                    a.eor(out, out, 1);
                 }
-                return w12;
+                return out;
             }
 
             /// @param src Source of a CMOV immediately after a comparison.
@@ -1500,6 +1502,26 @@ namespace bjit::translate
                         return w9;
                 }
                 return Read(src, w8);
+            }
+
+            /// @param out Word cleared by XOR before a comparison and SETcc.
+            /// @return Whether the comparison can run before the clear. A
+            /// memory fault or a read of any part of the word would expose it.
+            bool ClearsForSet(Gp out) const
+            {
+                if (!block.T2 || block.Debug || index + 2 >= decoded.size() || decoded[index].IsBarrier() || decoded[index].Ruled)
+                    return false;
+                const auto& cmp = decoded[index + 1];
+                const auto& set = decoded[index + 2];
+                if (set.Instruction.meta.category != ZYDIS_CATEGORY_SETCC || set.IsBarrier() || set.Ruled ||
+                    (cmp.Instruction.mnemonic != ZYDIS_MNEMONIC_CMP && cmp.Instruction.mnemonic != ZYDIS_MNEMONIC_TEST) || cmp.IsBarrier() || cmp.Ruled)
+                    return false;
+                const auto& byte = set.Operands[0];
+                const auto& lhs = cmp.Operands[0];
+                const auto& rhs = cmp.Operands[1];
+                return byte.type == ZYDIS_OPERAND_TYPE_REGISTER && !ShiftOf(byte.reg.value) && Register(byte.reg.value).id() == out.id() &&
+                       lhs.type == ZYDIS_OPERAND_TYPE_REGISTER && Register(lhs.reg.value).id() != out.id() &&
+                       (rhs.type == ZYDIS_OPERAND_TYPE_IMMEDIATE || (rhs.type == ZYDIS_OPERAND_TYPE_REGISTER && Register(rhs.reg.value).id() != out.id()));
             }
 
             /// @param dst Destination byte of SETcc.
@@ -2091,6 +2113,11 @@ namespace bjit::translate
                 const bool same = !mem && src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value == dst.reg.value;
                 if (same && op == ZYDIS_MNEMONIC_XOR)
                 {
+                    if (bits == 32 && !flagsLive && ClearsForSet(Register(dst.reg.value)))
+                    {
+                        wholeSet = index + 2;
+                        return;
+                    }
                     Write(dst, wzr);
                     LogicResult(wzr, 32);
                     return;
@@ -3416,10 +3443,14 @@ namespace bjit::translate
                 return;
             }
             case ZYDIS_CATEGORY_SETCC:
-                if (selection && ExtendsSet(dst))
+                extendedSet = selection && ExtendsSet(dst);
+                if (extendedSet || (wholeSet && index == wholeSet))
                 {
-                    a.cset(Register(dst.reg.value), *selection);
-                    extendedSet = true;
+                    const auto out = Register(dst.reg.value);
+                    if (selection)
+                        a.cset(out, *selection);
+                    else
+                        Condition(inst.opcode, out);
                 }
                 else if (selection)
                 {

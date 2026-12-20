@@ -230,6 +230,12 @@ namespace bjit::benchmarks
                 ebx += (ebx & 15) < ((ecx >> 8) & 15) ? 16 : 0;
                 ebx ^= ecx;
             }) },
+                { "clear select", &Program::ClearSelect, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += ebx < ecx;
+                ebx ^= (ecx >> 2) & 1;
+                ebx += ecx;
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;

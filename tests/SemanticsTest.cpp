@@ -1543,6 +1543,30 @@ namespace bjit::tests
 
         const TestCase NativeSelections("Comparisons feed SETcc and CMOVcc without losing observable flags", []
         {
+            Expect("clear and set a signed comparison", { 3, 7, 0, 0xffffffff }, 0, [](A& a)
+            {
+                a.xor_(x86::edx, x86::edx);
+                a.cmp(x86::eax, x86::ebx);
+                a.setl(x86::dl);
+            }, { { 3, 7, 0, 1 }, 0x95, AllFlags });
+            Expect("comparison reads cleared high byte", { 0xffffffff, 1, 0, 0 }, 0, [](A& a)
+            {
+                a.xor_(x86::eax, x86::eax);
+                a.cmp(x86::ah, x86::bl);
+                a.setb(x86::al);
+            }, { { 1, 1, 0, 0 }, 0x95, AllFlags });
+            Expect("high byte result after clear", { 0xffffffff, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.xor_(x86::eax, x86::eax);
+                a.test(x86::ebx, x86::ebx);
+                a.setz(x86::ah);
+            }, { { 0x100, 0, 0, 0 }, 0x44, AllFlags });
+            Expect("clear and set from parity", { 0xffffffff, 7, 0, 0 }, 0, [](A& a)
+            {
+                a.xor_(x86::eax, x86::eax);
+                a.test(x86::bl, 7);
+                a.setnp(x86::al);
+            }, { { 1, 7, 0, 0 }, 0, AllFlags });
             Expect("stack load between comparison and selection", { 7, 3, 0, 0 }, 0, [](A& a)
             {
                 a.push(x86::ebx);

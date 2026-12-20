@@ -588,6 +588,18 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::edx);
             a.xor_(x86::ebx, x86::ecx);
         }) });
+        named.push_back({ &program.ClearSelect, generator.Kernel([&]
+        {
+            a.xor_(x86::edx, x86::edx);
+            a.cmp(x86::ebx, x86::ecx);
+            a.setb(x86::dl);
+            a.xor_(x86::eax, x86::eax);
+            a.test(x86::cl, 4);
+            a.setnz(x86::al);
+            a.add(x86::ebx, x86::edx);
+            a.xor_(x86::ebx, x86::eax);
+            a.add(x86::ebx, x86::ecx);
+        }) });
         named.push_back({ &program.GlobalCounter, generator.Kernel([&]
         {
             const auto counter = x86::word_ptr(MicroData + HalfBytes - 32);
