@@ -29,6 +29,8 @@ namespace bjit::benchmarks
         guest::Address MemorySequential = 0; ///< A micro kernel: a dword load a step, through 4 MB.
         guest::Address Globals = 0;          ///< Three nearby absolute loads.
         guest::Address MemoryCounter = 0;    ///< Decrement a counter through a pointer and branch on zero.
+        guest::Address ShortCounter = 0;     ///< A 16-bit reference count with a zero check.
+        guest::Address ByteCounter = 0;      ///< Increment a low byte and read its overflow.
         guest::Address GlobalCounter = 0;    ///< Increment and reload a 16-bit global.
         guest::Address FieldOffsets = 0;     ///< A chain of LEAs with large signed displacements.
         guest::Address TableOffsets = 0;     ///< Indexed loads from a constant table.

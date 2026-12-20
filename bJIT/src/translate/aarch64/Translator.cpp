@@ -1393,27 +1393,40 @@ namespace bjit::translate
                     else
                         a.lsl(CV, w10, CarryBit - bits);
                 }
-                if (flagsLive & (ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_AF))
+                if (keep)
+                {
+                    // INC overflows on a transition to negative, DEC on a
+                    // transition to positive. The addend 1 contributes no AF bit.
+                    if (flagsLive & ZYDIS_CPUFLAG_AF)
+                        a.mov(Auxiliary, left);
+                    if (flagsLive & ZYDIS_CPUFLAG_OF)
+                        a.bic(w12, sub ? left : w10, sub ? w10 : left);
+                }
+                else if (flagsLive & (ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_AF))
                 {
                     a.eor(Auxiliary, left, right);
                     if (flagsLive & ZYDIS_CPUFLAG_OF)
                     {
                         a.eor(w12, left, w10);
                         if (sub)
-                        {
                             a.and_(w12, w12, Auxiliary);
-                        }
                         else
-                        {
                             a.bic(w12, w12, Auxiliary);
-                        }
-                        a.lsr(w12, w12, bits - 1);
-                        a.bfi(CV, w12, OverflowBit, 1);
                     }
                 }
-                // Narrow stores and BFI already discard the high bits.
-                if (bits < 32 && (flagsLive & (ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_PF)))
-                    a.ubfx(w10, w10, 0, bits);
+                if (flagsLive & ZYDIS_CPUFLAG_OF)
+                {
+                    a.lsr(w12, w12, bits - 1);
+                    a.bfi(CV, w12, OverflowBit, 1);
+                }
+                // Sign extension already truncates the result. Only a zero
+                // test without SF needs a separate unsigned extraction.
+                if (bits < 32 && (flagsLive & ZYDIS_CPUFLAG_ZF) && !(flagsLive & ZYDIS_CPUFLAG_SF))
+                {
+                    a.ubfx(FlagResult, w10, 0, bits);
+                    ResultFlags(FlagResult, bits);
+                    return;
+                }
                 ResultFlags(w10, bits);
             }
 
@@ -2224,7 +2237,9 @@ namespace bjit::translate
                         Load(w8, address, bits);
                     }
                 }
-                else if (partialMask || lowPair)
+                // INC and DEC preserve carry. High bits of a low-byte or
+                // low-word input cannot affect the result or its sign bit.
+                else if (partialMask || lowPair || ((op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC) && !ShiftOf(dst.reg.value)))
                     left = Register(dst.reg.value);
                 else
                 {

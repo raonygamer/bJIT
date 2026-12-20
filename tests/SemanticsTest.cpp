@@ -375,6 +375,26 @@ namespace bjit::tests
             }, { { Buffer, 0, 0, 0 }, 0x95, AllFlags | 0x10, 0xffffffff });
         });
 
+        const TestCase NarrowCounters("Narrow counters keep carry and overflow only at signed limits", []
+        {
+            Expect("decrement word at the signed minimum", { Buffer, 0, 0, 0 }, 0xabcd8000, [](A& a)
+            {
+                a.stc();
+                a.dec(x86::word_ptr(x86::eax));
+            }, { { Buffer, 0, 0, 0 }, 0x815, AllFlags | 16, 0xabcd7fff });
+            Expect("increment the high byte at the signed maximum", { 0x7f33, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.clc();
+                a.inc(x86::ah);
+            }, { { 0x8033, 0, 0, 0 }, 0x890, AllFlags | 16 });
+            Expect("byte wraps through zero without overflow", { 0xff, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.inc(x86::al);
+                a.setz(x86::bl);
+            }, { { 0, 1, 0, 0 }, 0x55, AllFlags | 16 });
+        });
+
         const TestCase AlignedCarry("Dword increments carry across the low nibble at the exact boundary", []
         {
             for (const auto delta : { 4u, 8u, 12u, 16u, 24u, 0xfffffffcu })

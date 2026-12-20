@@ -208,6 +208,17 @@ namespace bjit::benchmarks
                 edi = LCG(edi);
                 ebx += (edi >> 10) & (BenchmarkImage::DataSize / 8 - 1);
             }) },
+                { "short counter", &Program::ShortCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto count = (ecx - 1) & 0xffff;
+                ebx += count ? count : ecx;
+            }) },
+                { "byte counter", &Program::ByteCounter, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto overflow = (ebx & 255) == 127;
+                const auto next = (ebx & ~255u) | ((ebx + 1) & 255);
+                ebx = (next ^ overflow) + ecx;
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;
