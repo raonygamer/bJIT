@@ -527,6 +527,56 @@ namespace bjit::tests
             }, { 0, 0x80000000, 0xFFFFFC00, 0x7FFFFFFF, 0, 0x80000000, 0, 0x80000000 });
         });
 
+        const TestCase FloatParity("LAHF and FNSTSW parity branches distinguish ordered and unordered comparisons", []
+        {
+            for (const bool sse : { false, true })
+            {
+                for (const unsigned mask : { 0x44u, 0x05u, 0x41u })
+                {
+                    for (const bool odd : { false, true })
+                    {
+                        std::vector<std::uint32_t> expected;
+                        for (const auto status : { 1u, 0x40u, 0u, 0x45u })
+                        {
+                            const auto bits = status & mask;
+                            const bool one = bits && bits != mask;
+                            expected.push_back(one == odd);
+                            expected.push_back(status | (sse ? 2 : 0));
+                            expected.push_back((one ? 0 : 4) | (bits ? 0 : 0x40));
+                        }
+                        Expect(sse ? "SSE parity" : "x87 parity", { Bits(-1.f), Bits(0.f), Bits(1.f), Bits(NaN) }, [=](A& a)
+                        {
+                            for (int i = 0; i < 4; ++i)
+                            {
+                                const auto taken = a.new_label();
+                                a.mov(x86::edx, 1);
+                                if (sse)
+                                {
+                                    a.movss(x86::xmm0, In(i));
+                                    a.ucomiss(x86::xmm0, In(1));
+                                    a.lahf();
+                                }
+                                else
+                                {
+                                    a.fld(In(i));
+                                    a.fcomp(In(1));
+                                    a.fnstsw(x86::ax);
+                                }
+                                a.test(x86::ah, mask);
+                                odd ? a.jnp(taken) : a.jp(taken);
+                                a.mov(x86::edx, 0);
+                                a.bind(taken);
+                                a.mov(Out(3 * i), x86::edx);
+                                a.movzx(x86::edx, x86::ah);
+                                a.mov(Out(3 * i + 1), x86::edx);
+                                StoreFlags(a, 3 * i + 2);
+                            }
+                        }, expected);
+                    }
+                }
+            }
+        });
+
         const TestCase CompareBranches("Floating branches preserve flags on shared exits and live fallthroughs", []
         {
             Expect("scheduled floating guards", { Bits(1.f), Bits(2.f), Bits(NaN) }, [](A& a)

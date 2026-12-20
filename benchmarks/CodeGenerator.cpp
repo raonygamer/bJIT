@@ -970,6 +970,20 @@ namespace bjit::benchmarks
                 a.bind(outside);
             }) });
         };
+        named.push_back({ &program.FloatParity, generator.Kernel([&]
+        {
+            const auto skip = a.new_label();
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 7);
+            a.cvtsi2ss(x86::xmm0, x86::edx);
+            a.xorps(x86::xmm1, x86::xmm1);
+            a.ucomiss(x86::xmm0, x86::xmm1);
+            a.lahf();
+            a.test(x86::ah, 0x44);
+            a.jp(skip);
+            a.add(x86::ebx, x86::ecx);
+            a.bind(skip);
+        }) });
         bounds(program.Bounds, false);
         bounds(program.ScheduledBounds, true);
         const auto scalarReturn = [&](guest::Address& address, bool pointer)

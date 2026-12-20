@@ -201,6 +201,7 @@ namespace bjit::translate
             std::optional<CondCode> Select;         ///< Subtraction feeding a conditional operation.
             std::optional<LoopBranch> Loop;         ///< Condition on the block's own back edge.
             std::optional<std::uint8_t> CopySource; ///< Register feeding a folded MOV and operation.
+            bool FloatAH : 1;                       ///< Direct LAHF from FCMP.
             bool SignedTest : 1;                    ///< Signed condition on a full-width TEST result.
             bool BitBranch : 1;                     ///< A single tested bit feeds TBZ or TBNZ.
             ByteAction Scan : 2;                    ///< MOV in a vectorized byte loop.
@@ -458,6 +459,7 @@ namespace bjit::translate
                 directBranch = live.Branch;
                 nativeBranch = live.Native;
                 copySource = live.CopySource;
+                floatAH = live.FloatAH;
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
@@ -592,6 +594,7 @@ namespace bjit::translate
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<LoopBranch> loopBranch;        ///< Native back edge.
             std::optional<std::uint8_t> copySource;      ///< Original source of a register copy.
+            bool floatAH = false;                        ///< FCMP provides the value of AH.
             bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
             unsigned testedBit = 0;                      ///< Bit in the containing register.
@@ -2745,6 +2748,18 @@ namespace bjit::translate
                 a.orr(Flags, Flags, 1024);
                 return;
             case ZYDIS_MNEMONIC_LAHF:
+                if (floatAH)
+                {
+                    // Greater, less, equal and unordered, respectively.
+                    a.mov(w8, 2);
+                    a.cinc(w8, w8, CondCode::kMI);
+                    a.mov(w9, 0x42);
+                    a.csel(w8, w9, w8, CondCode::kEQ);
+                    a.mov(w9, 0x47);
+                    a.csel(w8, w9, w8, CondCode::kVS);
+                    a.bfi(w0, w8, 8, 8);
+                    return;
+                }
                 PackResult(a);
                 a.bfi(w0, Flags, 8, 8);
                 return;
@@ -3052,6 +3067,69 @@ namespace bjit::translate
             return std::nullopt;
         }
 
+        /// @param ins Possible source of the flags read by LAHF.
+        /// @return Whether native FCMP conditions survive to the next instruction.
+        bool ScalarCompare(const DecodedInstruction& ins)
+        {
+            const auto op = ins.Instruction.mnemonic;
+            return !ins.IsBarrier() && !ins.Ruled && (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS);
+        }
+
+        /// @param block Instructions through JP or JNP after TEST AH.
+        /// @return Equivalent FCMP condition when the status transfer and
+        /// the non-destructive test leave NZCV available.
+        std::optional<CondCode> FloatParity(std::span<const DecodedInstruction> block)
+        {
+            if (block.size() < 4)
+                return std::nullopt;
+            const auto& compare = block[block.size() - 4];
+            const auto& status = block[block.size() - 3];
+            const auto& test = block[block.size() - 2];
+            if (compare.Ruled || compare.IsBarrier() || status.Ruled || status.IsBarrier() || test.Ruled || test.IsBarrier() ||
+                test.Instruction.mnemonic != ZYDIS_MNEMONIC_TEST || test.Operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+                test.Operands[0].reg.value != ZYDIS_REGISTER_AH || test.Operands[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                return std::nullopt;
+            if (status.Instruction.mnemonic == ZYDIS_MNEMONIC_FNSTSW && status.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER)
+            {
+                switch (compare.Instruction.mnemonic)
+                {
+                case ZYDIS_MNEMONIC_FCOM:
+                case ZYDIS_MNEMONIC_FCOMP:
+                case ZYDIS_MNEMONIC_FCOMPP:
+                case ZYDIS_MNEMONIC_FUCOM:
+                case ZYDIS_MNEMONIC_FUCOMP:
+                case ZYDIS_MNEMONIC_FUCOMPP:
+                case ZYDIS_MNEMONIC_FICOM:
+                case ZYDIS_MNEMONIC_FICOMP:
+                case ZYDIS_MNEMONIC_FTST:
+                    break;
+                default:
+                    return std::nullopt;
+                }
+            }
+            else if (status.Instruction.mnemonic != ZYDIS_MNEMONIC_LAHF || !ScalarCompare(compare))
+                return std::nullopt;
+
+            // CF/PF/ZF (or C0/C2/C3) are all set for unordered. Testing
+            // two of them gives odd parity only for an ordered outcome.
+            CondCode odd;
+            switch (test.Operands[1].imm.value.u)
+            {
+            case 0x44:
+                odd = CondCode::kEQ;
+                break;
+            case 0x05:
+                odd = CondCode::kMI;
+                break;
+            case 0x41:
+                odd = CondCode::kLS;
+                break;
+            default:
+                return std::nullopt;
+            }
+            return block.back().Instruction.mnemonic == ZYDIS_MNEMONIC_JNP ? odd : arm::negate_cond(odd);
+        }
+
         /// @param block Unmodified guest instruction boundaries.
         /// @param options Includes observer boundaries and the T2 switch.
         /// @return Output flags needed before the next unconditional overwrite.
@@ -3101,6 +3179,13 @@ namespace bjit::translate
                 {
                     if (const auto input = CopyInput(block[i - 1], ins, live))
                         after[i - 1].CopySource = after[i].CopySource = input;
+                }
+                if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled)
+                {
+                    if (!live && instruction.mnemonic == ZYDIS_MNEMONIC_LAHF && ScalarCompare(block[i - 1]))
+                        after[i].FloatAH = true;
+                    if (instruction.mnemonic == ZYDIS_MNEMONIC_JP || instruction.mnemonic == ZYDIS_MNEMONIC_JNP)
+                        after[i].Native = FloatParity(block.first(i + 1));
                 }
                 unsigned preserved = 0;
                 // A following overwrite makes EFLAGS dead only along the
@@ -3183,7 +3268,7 @@ namespace bjit::translate
                         if (category == ZYDIS_CATEGORY_LOGICAL && (f->undefined & ZYDIS_CPUFLAG_AF))
                             live &= ~ZYDIS_CPUFLAG_AF;
                     }
-                    if (!after[i].Select)
+                    if (!after[i].Select && !after[i].FloatAH)
                         live |= f->tested;
                 }
                 if (after[i].Branch)
