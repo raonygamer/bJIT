@@ -22,8 +22,9 @@ namespace bjit::translate::aarch64
     constexpr unsigned OverflowBit = 28;  ///< Overflow in NZCV.
     constexpr Gp Status = w25;            ///< Low half holds x87 status, high half holds x87 control.
     constexpr unsigned ControlShift = 16; ///< Position of the control word in Status.
-    constexpr Gp Auxiliary = w27;         ///< AF is bit 4 of Auxiliary XOR FlagResult.
+    constexpr Gp Auxiliary = w27;         ///< AF is bit 4 of Auxiliary XOR FlagResult unless ClearAF is set.
     constexpr Gp FlagResult = w28;        ///< W28 for CBZ, XOR of both halves for sign and byte parity.
+    constexpr unsigned ClearAF = 40;      ///< Outside the zero, parity and sign bits in X28.
     constexpr Gp Target = w17;            ///< Guest destination of a return or indirect transfer.
     constexpr Gp ESP = w4;                ///< Guest stack offset. SP always belongs to the host.
 
@@ -70,6 +71,14 @@ namespace bjit::translate::aarch64
         }
     }
 
+    /// @param a Destination assembler.
+    /// @param out Receives AF in bit four. Logical results suppress the XOR.
+    inline void ReadAuxiliary(Assembler& a, Gp out)
+    {
+        a.eor(out, Auxiliary, FlagResult);
+        a.bic(out.x(), out.x(), FlagResult.x(), lsr(ClearAF - 4));
+    }
+
     /// Packs the arithmetic result flags only at an EFLAGS observer.
     /// @param a Destination assembler. W12 and NZCV are scratch.
     inline void PackResult(Assembler& a)
@@ -77,7 +86,7 @@ namespace bjit::translate::aarch64
         a.bfxil(Flags, CV, CarryBit, 1);
         a.lsr(w12, CV, OverflowBit);
         a.bfi(Flags, w12, 11, 1);
-        a.eor(w12, Auxiliary, FlagResult);
+        ReadAuxiliary(a, w12);
         a.lsr(w12, w12, 4);
         a.bfi(Flags, w12, 4, 1);
         PackParity(a, true);

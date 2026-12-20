@@ -437,9 +437,8 @@ namespace bjit::translate
                 {
                     a.bind(exit.Slot);
                     // CMP of equals and TEST yielding zero agree on all six flags.
-                    a.mov(FlagResult, wzr);
+                    a.mov(FlagResult.x(), std::uint64_t{ 1 } << ClearAF);
                     a.mov(CV, wzr);
-                    a.mov(Auxiliary, wzr);
                     Direct(exit.Address, false);
                 }
                 for (const auto& exit : decrementExits)
@@ -1579,13 +1578,31 @@ namespace bjit::translate
                     a.mov(Auxiliary, result);
             }
 
+            /// @param value Zero-extended logical result.
+            /// @param bits Guest operation width.
+            void LogicResult(Gp value, unsigned bits)
+            {
+                // A logical immediate sets the clear-AF marker in the same
+                // instruction that copies the zero-extended guest word.
+                if (bits == 32 && value.id() != FlagResult.id() && (flagsLive & ZYDIS_CPUFLAG_AF))
+                {
+                    if (flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF))
+                        a.mov(CV, wzr);
+                    a.orr(FlagResult.x(), value.x(), std::uint64_t{ 1 } << ClearAF);
+                    ResultFlags(FlagResult, bits);
+                    return;
+                }
+                ClearLogicFlags(value);
+                ResultFlags(value, bits);
+            }
+
             /// Shifts and bit scans replace the result without defining AF.
             /// @param result Next value of FlagResult.
             void PreserveAuxiliary(Gp result)
             {
                 if (flagsLive & ZYDIS_CPUFLAG_AF)
                 {
-                    a.eor(Auxiliary, Auxiliary, FlagResult);
+                    ReadAuxiliary(a, Auxiliary);
                     a.eor(Auxiliary, Auxiliary, result);
                 }
             }
@@ -1853,8 +1870,7 @@ namespace bjit::translate
                     pendingMask = false;
                     const auto result = Register(dst.reg.value);
                     a.csel(result, Register(src.reg.value), wzr, CondCode::kCC);
-                    ClearLogicFlags(result);
-                    ResultFlags(result, 32);
+                    LogicResult(result, 32);
                     return;
                 }
                 if (op == ZYDIS_MNEMONIC_SBB && !mem && src.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.reg.value == src.reg.value)
@@ -1887,8 +1903,7 @@ namespace bjit::translate
                 if (!loopBranch && !selection && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
                 {
                     const auto value = Read(dst, w8);
-                    ClearLogicFlags(value);
-                    ResultFlags(value, bits);
+                    LogicResult(value, bits);
                     return;
                 }
                 if (op == ZYDIS_MNEMONIC_CMP || (bits == 32 && !(decoded[index].Instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK) &&
@@ -1902,8 +1917,7 @@ namespace bjit::translate
                 if (same && op == ZYDIS_MNEMONIC_XOR)
                 {
                     Write(dst, wzr);
-                    ClearLogicFlags(wzr);
-                    ResultFlags(wzr, 32);
+                    LogicResult(wzr, 32);
                     return;
                 }
                 const bool selfTest = same && op == ZYDIS_MNEMONIC_TEST;
@@ -2122,8 +2136,7 @@ namespace bjit::translate
                         ClearLogicFlags(FlagResult);
                         return;
                     }
-                    ClearLogicFlags(result);
-                    ResultFlags(result, bits);
+                    LogicResult(result, bits);
                     if (test || result.id() != w10.id())
                         return;
                     break;
@@ -3268,6 +3281,9 @@ namespace bjit::translate
                 // word so its XOR with the new low word is unchanged.
                 a.eor(x12, FlagResult.x(), FlagResult.x(), lsr(32));
                 a.eor(w12, w12, value);
+                // The correction only needs the sign and low byte. An
+                // input bit at position eight must never suppress AF.
+                a.bfc(w12, ClearAF - 32, 1);
                 PreserveAuxiliary(value);
                 a.orr(FlagResult.x(), value.x(), x12, lsl(32));
                 if (op == ZYDIS_MNEMONIC_BSF)

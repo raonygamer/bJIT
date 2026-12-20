@@ -396,6 +396,18 @@ namespace bjit::tests
             {
                 a.test(x86::eax, x86::eax);
             }, { { 0x10, 0, 0, 0 }, 0, AllFlags | 16 });
+            Expect("logical result clears prior carry and keeps sign and parity", { 0x80000011, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::ebx, 1);
+                a.test(x86::eax, x86::eax);
+                a.lahf();
+            }, { { 0x80008611, 0, 0, 0 }, 0x84, AllFlags | 16 });
+            Expect("a new add defines auxiliary carry after a logical result", { 15, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.test(x86::eax, x86::eax);
+                a.setp(x86::bl);
+                a.add(x86::eax, 1);
+            }, { { 16, 1, 0, 0 }, 16, AllFlags | 16 });
             Expect("high byte logical result", { 0, 0, 0, 0 }, 0, [](A& a)
             {
                 a.or_(x86::ah, 0x10);
