@@ -160,6 +160,53 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
 
+        const TestCase CountdownFlags("A linked countdown keeps carry and exposes the final DEC flags", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB9, 0x00, 0x01, 0x00, 0x00, // mov ecx, 256
+                0xF9,                         // stc
+                0x49,                         // again: dec ecx
+                0x75, 0xFD,                   // jnz again
+                0x9C,                         // pushfd
+                0x58,                         // pop eax
+                0xC3,                         // ret
+            };
+            const auto stop = Run(Code);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Registers.ECX == 0);
+            BJIT_CHECK(stop && (stop->Registers.EAX & 0x8D5) == 0x45);
+        });
+
+        const TestCase CountdownReadsFlags("A loop reading parity sees the preceding DEC", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB9, 0x05, 0x00, 0x00, 0x00, // mov ecx, 5
+                0x31, 0xC0,                   // xor eax, eax
+                0x0F, 0x9A, 0xC0,             // again: setp al
+                0x49,                         // dec ecx
+                0x75, 0xFA,                   // jnz again
+                0xC3,                         // ret
+            };
+            const auto stop = Run(Code);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Registers.EAX == 0);
+        });
+
+        const TestCase StopCountdown("A stop request breaks a linked countdown and restores its flags", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xF9,                         // stc
+                0xB9, 0x02, 0x00, 0x00, 0x00, // again: mov ecx, 2
+                0x49,                         // dec ecx
+                0x75, 0xF8,                   // jnz again
+                0xC3,                         // ret
+            };
+            const auto stop = Run(Code, std::chrono::milliseconds(100));
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::Terminated);
+            BJIT_CHECK(stop && stop->Registers.ECX == 1);
+            BJIT_CHECK(stop && (stop->Registers.EFLAGS & 0x8D5) == 1);
+        });
+
         const TestCase StopLinkedLoop("A stop request ends a thread looping in a linked block", []
         {
             constexpr std::uint8_t Code[] = {

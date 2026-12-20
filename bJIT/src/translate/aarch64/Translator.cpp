@@ -182,6 +182,7 @@ namespace bjit::translate
         /// How a guest instruction makes its flags available.
         struct FlagPlan
         {
+            bool Counted;                   ///< A DEC followed by JNZ back to this block.
             bool SaveResult;                ///< Keep a comparison across intervening instructions.
             unsigned Live;                  ///< Output flags needed in guest registers.
             std::optional<CondCode> Branch; ///< A jump using the preceding comparison directly.
@@ -209,6 +210,8 @@ namespace bjit::translate
                 based(hasBase),
                 record(profiling)
             {
+                startLabel = a.new_label();
+                a.bind(startLabel);
             }
 
             Assembler& GetAssembler() noexcept override
@@ -284,9 +287,8 @@ namespace bjit::translate
                 ended = true;
             }
 
-            /// @param address Guest destination of the linked edge.
-            /// @param call Whether to leave a return address in X30.
-            void Direct(guest::Address address, bool call)
+            /// @param address Guest destination to load into X16.
+            void LoadLink(guest::Address address)
             {
                 const Label slot = a.new_label();
                 links.push_back({ slot, address });
@@ -294,6 +296,13 @@ namespace bjit::translate
                 // Preserve the slot for the shared direct miss stub.
                 a.adr(x15, slot);
                 a.ldar(x16, ptr(x15));
+            }
+
+            /// @param address Guest destination of the linked edge.
+            /// @param call Whether to leave a return address in X30.
+            void Direct(guest::Address address, bool call)
+            {
+                LoadLink(address);
                 if (call)
                     a.blr(x16);
                 else
@@ -403,6 +412,7 @@ namespace bjit::translate
                 flagsLive = live.Live;
                 directBranch = live.Branch;
                 saveResult = live.SaveResult;
+                counted = live.Counted;
                 const auto& ins = decoded[index];
                 if (EndsBlock(ins.Instruction) || rewrite.Kind != StackForwarding::Rewrite::None)
                     scalarXmm.reset();
@@ -514,6 +524,8 @@ namespace bjit::translate
             WritePlan marks;                             ///< Coalesced stores.
             StackForwarding::Action rewrite;             ///< T2 plan.
             std::optional<CondCode> directBranch;        ///< Branch before packing flags.
+            Label startLabel;                            ///< Direct entry for a linked loop.
+            bool counted = false;                        ///< DEC/JNZ returning to this block.
             bool saveResult = false;                     ///< The result must survive guest moves.
             unsigned comparisonWidth = 0;                ///< TEST operand width.
             std::vector<TestExit> nonzeroExits;          ///< Taken TEST/JNZ paths.
@@ -1061,6 +1073,28 @@ namespace bjit::translate
                 const auto& ins = decoded[index];
                 const auto next = ins.GetNextAddress();
                 const auto taken = next + std::uint32_t(args[0].imm.value.s);
+                if (counted)
+                {
+                    const auto& counter = decoded[index - 1].Operands;
+                    const auto reg = Register(counter[0].reg.value);
+                    // Re-enter only while this very translation remains linked.
+                    // A zero counter forces NE even if the link still matches.
+                    LoadLink(taken);
+                    a.adr(x14, startLabel);
+                    a.ccmp(x16, x14, 0, unsigned(CondCode::kNE));
+                    a.b_eq(startLabel);
+
+                    // On exit or invalidation recover the full DEC flags. X15
+                    // and X16 remain the slot and its acquired destination.
+                    a.add(reg, reg, 1);
+                    WordArithmetic(ZYDIS_MNEMONIC_DEC, counter[0], counter[1]);
+                    const auto done = a.new_label();
+                    a.cbz(reg, done);
+                    a.br(x16);
+                    a.bind(done);
+                    JumpTo(next);
+                    return;
+                }
                 if (directBranch)
                 {
                     if (*directBranch == CondCode::kNE)
@@ -1134,7 +1168,7 @@ namespace bjit::translate
             }
 
             /// Performs full-width arithmetic directly in the destination. No part of
-            /// NZCV remains live across an instruction or an observer.
+            /// NZCV crosses an observer. A counted DEC feeds the next JNZ directly.
             /// @param op Arithmetic operation.
             /// @param dst Register result or first comparison operand.
             /// @param src Second operand, unused for unary operations.
@@ -1148,7 +1182,7 @@ namespace bjit::translate
                 const bool auxiliary = flagsLive & ZYDIS_CPUFLAG_AF;
                 const bool carry = !unary && (flagsLive & ZYDIS_CPUFLAG_CF);
                 const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
-                const bool update = carry || overflow;
+                const bool update = carry || overflow || counted;
                 const std::uint32_t constant = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) : 1;
                 // Adding the negated immediate produces the same result, NZV
                 // and unsigned carry as subtraction for an encodable magnitude.
@@ -2187,10 +2221,11 @@ namespace bjit::translate
         }
 
         /// @param block Unmodified guest instruction boundaries.
-        /// @param debug Whether every boundary may read EFLAGS.
+        /// @param options Includes observer boundaries and the T2 switch.
         /// @return Output flags needed before the next unconditional overwrite.
-        std::array<FlagPlan, Translator::MaxBlockInstructions> LiveFlags(std::span<const DecodedInstruction> block, bool debug)
+        std::array<FlagPlan, Translator::MaxBlockInstructions> LiveFlags(std::span<const DecodedInstruction> block, const Options& options)
         {
+            const bool debug = options.Debug;
             std::array<FlagPlan, Translator::MaxBlockInstructions> after{};
             unsigned live = ArithmeticFlags;
             for (auto i = block.size(); i-- > 0;)
@@ -2236,6 +2271,23 @@ namespace bjit::translate
                 if (ins.IsBarrier() || ins.Ruled)
                 {
                     live = ArithmeticFlags;
+                }
+            }
+            // A linked back edge can bypass DEC flag synthesis only when
+            // this block overwrites those flags before any read or observer.
+            if (options.T2 && block.size() >= 2 && !debug && !(live & (ArithmeticFlags & ~ZYDIS_CPUFLAG_CF)))
+            {
+                const auto& jump = block.back();
+                const auto& dec = block[block.size() - 2];
+                const auto& counter = dec.Operands[0];
+                if (jump.Instruction.mnemonic == ZYDIS_MNEMONIC_JNZ && !jump.IsBarrier() && !jump.Ruled &&
+                    jump.GetNextAddress() + std::uint32_t(jump.Operands[0].imm.value.s) == block.front().Address &&
+                    dec.Instruction.mnemonic == ZYDIS_MNEMONIC_DEC && !dec.IsBarrier() && !dec.Ruled &&
+                    counter.type == ZYDIS_OPERAND_TYPE_REGISTER && counter.size == 32)
+                {
+                    after[block.size() - 2].Live = 0;
+                    after[block.size() - 2].Counted = true;
+                    after[block.size() - 1].Counted = true;
                 }
             }
             return after;
@@ -2292,7 +2344,7 @@ namespace bjit::translate
         Assembler a(result.Code.get());
         EmitIndirectEntry(a, entry);
         BlockBuilder builder(a, *this, result, decoded, stubs.GetExitAddress(), based, recordSpans.load(std::memory_order_relaxed));
-        const auto live = LiveFlags(decoded, options.Debug);
+        const auto live = LiveFlags(decoded, options);
         const auto marks = WritePlan::Plan(decoded);
         std::vector<StackForwarding::Action> actions;
         if (options.T2)
