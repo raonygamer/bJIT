@@ -352,6 +352,10 @@ namespace bjit::benchmarks
                 { "rep movsd 256 B", &Program::StringCopy, n(20e6), CopyOffset },
                 { "rep movsd 32 B", &Program::StringCopy32, n(20e6), CopyOffset },
                 { "rep movsd 64 B", &Program::StringCopy64, n(20e6), CopyOffset },
+                { "field stores", &Program::FieldStores, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += ecx;
+            }) },
                 { "vector movaps", &Program::AlignedStore, n(200e6), std::identity{} },
                 { "vector movups", &Program::UnalignedStore, n(200e6), std::identity{} },
                 { "vector lanes mixed", &Program::MixedLanes, n(50e6), RebuildVector },

@@ -999,6 +999,14 @@ namespace bjit::benchmarks
         stringCopy(program.StringCopy, 64);
         stringCopy(program.StringCopy32, 8);
         stringCopy(program.StringCopy64, 16);
+        named.push_back({ &program.FieldStores, generator.Kernel([&]
+        {
+            a.mov(x86::edx, MicroData + HalfBytes - 16);
+            a.mov(x86::dword_ptr(x86::edx), x86::ebx);
+            a.mov(x86::dword_ptr(x86::edx, 4), x86::ecx);
+            a.mov(x86::dword_ptr(x86::edx, 8), x86::edi);
+            a.add(x86::ebx, x86::dword_ptr(x86::edx, 4));
+        }) });
         for (const bool aligned : { true, false })
         {
             named.push_back({ aligned ? &program.AlignedStore : &program.UnalignedStore, generator.Kernel([&]

@@ -896,7 +896,11 @@ namespace bjit::translate
                 if (marks.Mark == WritePlan::Kind::Span)
                 {
                     const auto delta = std::uint32_t(marks.First) - std::uint32_t(op.mem.disp.value);
-                    if (delta)
+                    // WritePlan keeps the base unchanged through the last
+                    // store. A group starting at [base] already has its offset.
+                    if (marks.First == 0 && op.mem.base != ZYDIS_REGISTER_NONE && op.mem.index == ZYDIS_REGISTER_NONE)
+                        offset = Register(op.mem.base);
+                    else if (delta)
                     {
                         Offset(w13, offset.w(), std::int32_t(delta));
                         offset = w13;
