@@ -24,6 +24,14 @@ namespace bjit::translate::aarch64
             case ZYDIS_MNEMONIC_COMISS:
             case ZYDIS_MNEMONIC_UCOMISS:
                 return i;
+            case ZYDIS_MNEMONIC_SUB:
+            case ZYDIS_MNEMONIC_DEC:
+                // Equal subtraction inputs fix every arithmetic flag. DEC
+                // has the same zero result but retains its incoming carry.
+                if (jump == ZYDIS_MNEMONIC_JZ && i + 2 == prefix.size() &&
+                    ins.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && ins.Operands[0].size == 32)
+                    return i;
+                return std::nullopt;
             case ZYDIS_MNEMONIC_CMP:
                 // Only an adjacent CMP can keep both inputs and NZCV until
                 // the exit. Parity has no corresponding AArch64 condition.

@@ -197,6 +197,11 @@ namespace bjit::benchmarks
                 ebx += (ecx & 0xffff0000u) | 0x100;
                 ebx += (ecx & 0xffff0000u) | ((ecx & 0x80) << 1) | ((ecx & 0x4400) != 0);
             }) },
+                { "case ladder", &Program::Cases, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx & 15;
+                ebx += value >= 3 && value <= 7 ? 1 : 2;
+            }) },
                 { "positive guards", &Program::Positive, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto value = ecx & 63;

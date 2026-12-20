@@ -836,6 +836,36 @@ namespace bjit::tests
             Expect("in range", { 0, 0, 0, 0x10001 }, 0, guards, { { 1, 0, 0, 0x10001 }, 0, AllFlags });
         });
 
+        const TestCase CaseLadder("Zero exits distinguish subtraction from a decrement that preserves carry", []
+        {
+            const auto cases = [](A& a)
+            {
+                const auto hit = a.new_label();
+                a.stc();
+                a.sub(x86::eax, -1);
+                a.jz(hit);
+                a.dec(x86::eax);
+                a.jz(hit);
+                a.dec(x86::eax);
+                a.jz(hit);
+                a.xor_(x86::ebx, x86::ebx);
+                a.bind(hit);
+            };
+            Expect("equal subtraction", { 0xffffffff, 9, 0, 0 }, 0, cases, { { 0, 9, 0, 0 }, 0x44, AllFlags | 16 });
+            Expect("first decrement", { 0, 9, 0, 0 }, 0, cases, { { 0, 9, 0, 0 }, 0x45, AllFlags | 16 });
+            Expect("second decrement", { 1, 9, 0, 0 }, 0, cases, { { 0, 9, 0, 0 }, 0x45, AllFlags | 16 });
+            Expect("no case", { 2, 9, 0, 0 }, 0, cases, { { 1, 0, 0, 0 }, 0x44, AllFlags });
+            Expect("live fallthrough", { 0x80000000, 0, 0, 0 }, 0, [](A& a)
+            {
+                const auto done = a.new_label();
+                a.stc();
+                a.dec(x86::eax);
+                a.jz(done);
+                a.mov(x86::ebx, x86::eax);
+                a.bind(done);
+            }, { { 0x7fffffff, 0x7fffffff, 0, 0 }, 0x815, AllFlags | 16 });
+        });
+
         const TestCase ComparisonLoops("Linked signed and unsigned loops preserve comparison flags on exit", []
         {
             Expect("signed loop", { 0xffffffc0, 0, 0, 0 }, 0, [](x86::Assembler& a)

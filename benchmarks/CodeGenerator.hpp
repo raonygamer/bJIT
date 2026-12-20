@@ -36,6 +36,7 @@ namespace bjit::benchmarks
         guest::Address ByteBounds = 0;       ///< Signed and unsigned byte comparisons.
         guest::Address StackPairs = 0;       ///< Four register pushes and pops with a stack read.
         guest::Address ByteFlags = 0;        ///< Byte masks and signed tests with partial writes.
+        guest::Address Cases = 0;            ///< Consecutive SUB and DEC case tests.
         guest::Address Positive = 0;         ///< Signed and carry-free TEST guards.
         guest::Address RangeGuards = 0;      ///< Signed and unsigned bounds checks.
         guest::Address Scheduled = 0;        ///< Guards with register moves before the branch.

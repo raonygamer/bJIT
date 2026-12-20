@@ -367,6 +367,15 @@ namespace bjit::translate
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
                     Direct(exit.Address, false);
                 }
+                for (const auto& exit : decrementExits)
+                {
+                    a.bind(exit.Slot);
+                    // DEC produced zero from one. Neither AF nor OF is set.
+                    a.mov(FlagResult, wzr);
+                    a.bfc(Flags, 4, 1);
+                    a.bfc(Flags, 11, 1);
+                    Direct(exit.Address, false);
+                }
                 for (const auto& exit : testExits)
                 {
                     a.bind(exit.Slot);
@@ -593,6 +602,7 @@ namespace bjit::translate
             std::vector<CompareExit> compareExits;       ///< Signed and unsigned integer exits.
             std::vector<TestExit> testExits;             ///< TEST exits needing the result.
             Gp comparison;                               ///< Integer result consumed by an adjacent JZ.
+            std::vector<Link> decrementExits;            ///< Zero exits that preserve carry.
             std::vector<Link> equalExits;                ///< Taken paths that need the flags for equality.
             std::vector<Link> floatExits;                ///< Taken paths that need FCMP converted.
             std::vector<Link> links;                     ///< Direct exits.
@@ -1308,7 +1318,8 @@ namespace bjit::translate
                         return;
                     }
                     const bool equal = *directBranch == CondCode::kEQ;
-                    auto& exits = equal ? equalExits : floatExits;
+                    const bool decrement = decoded[index - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_DEC;
+                    auto& exits = equal ? (decrement ? decrementExits : equalExits) : floatExits;
                     const auto exit = std::ranges::find(exits, taken, &Link::Address);
                     const Label target = exit == exits.end() ? exits.emplace_back(a.new_label(), taken).Slot : exit->Slot;
                     if (bitBranch)
@@ -3091,6 +3102,7 @@ namespace bjit::translate
                     if (const auto input = CopyInput(block[i - 1], ins, live))
                         after[i - 1].CopySource = after[i].CopySource = input;
                 }
+                unsigned preserved = 0;
                 // A following overwrite makes EFLAGS dead only along the
                 // fallthrough. Consume the result directly at the branch.
                 if (i && !debug && !ins.Ruled && !ins.IsBarrier() && category == ZYDIS_CATEGORY_COND_BR)
@@ -3104,6 +3116,16 @@ namespace bjit::translate
                             // Packing the guest flags leaves FCMP's NZCV intact.
                             auto& condition = live ? after[i].Native : after[i].Branch;
                             condition = FloatCondition(instruction.mnemonic);
+                        }
+                        else if (op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_SUB)
+                        {
+                            // A ladder of DEC/JZ cases only needs CF between
+                            // cases. SUB must produce it and DEC must keep it.
+                            if (!(live & ~ZYDIS_CPUFLAG_CF))
+                            {
+                                after[i].Branch = CondCode::kEQ;
+                                preserved = op == ZYDIS_MNEMONIC_DEC ? ZYDIS_CPUFLAG_CF : live;
+                            }
                         }
                         else if (live)
                         {
@@ -3165,7 +3187,7 @@ namespace bjit::translate
                         live |= f->tested;
                 }
                 if (after[i].Branch)
-                    live = 0;
+                    live = preserved;
                 if (ins.IsBarrier() || ins.Ruled)
                 {
                     live = ArithmeticFlags;
