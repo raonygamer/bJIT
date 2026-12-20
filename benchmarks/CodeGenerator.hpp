@@ -107,6 +107,7 @@ namespace bjit::benchmarks
         guest::Address ScalarChain = 0;      ///< Scalar arithmetic starting with cleared upper lanes.
         guest::Address StackBroadcast = 0;   ///< Scalar stack temporary reloaded through a pointer.
         guest::Address LoadBroadcast = 0;    ///< Scalar argument replicated to four lanes.
+        guest::Address ShufflePair = 0;      ///< Merge two high halves and rotate across a scalar store.
         guest::Address LengthSquared = 0;    ///< Three squares summed with SSE1 shuffles.
         guest::Address StatusZero = 0;       ///< Test C0 and C3 after an x87 comparison.
         guest::Address StatusParity = 0;     ///< Use an x87 comparison mask for a parity branch.

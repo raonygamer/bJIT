@@ -496,6 +496,10 @@ namespace bjit::benchmarks
             {
                 return count * count;
             } },
+                { "sse shuffle pair", &Program::ShufflePair, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += ecx ^ 12345;
+            }) },
                 { "sse length squared", &Program::LengthSquared, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto x = ecx & 1023;

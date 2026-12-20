@@ -1435,6 +1435,24 @@ namespace bjit::benchmarks
         };
         broadcast(program.StackBroadcast, true);
         broadcast(program.LoadBroadcast, false);
+        named.push_back({ &program.ShufflePair, generator.Kernel([&]
+        {
+            a.push(x86::edx);
+            a.movd(x86::xmm0, x86::ecx);
+            a.shufps(x86::xmm0, x86::xmm0, 0);
+            a.movd(x86::xmm1, x86::edi);
+            a.shufps(x86::xmm1, x86::xmm1, 0);
+            a.unpckhps(x86::xmm1, x86::xmm0);
+            a.shufps(x86::xmm0, x86::xmm1, 0x94);
+            a.movaps(x86::xmm2, x86::xmm0);
+            a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+            a.shufps(x86::xmm2, x86::xmm0, 0x39);
+            a.xorps(x86::xmm2, x86::xmm0);
+            a.movhlps(x86::xmm2, x86::xmm2);
+            a.movd(x86::eax, x86::xmm2);
+            a.add(x86::ebx, x86::eax);
+            a.pop(x86::edx);
+        }) });
         named.push_back({ &program.LengthSquared, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);

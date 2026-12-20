@@ -4898,6 +4898,18 @@ namespace bjit::translate
             {
                 Shuffle(out, in, imm8);
             }
+            else if (imm8 == 0x39)
+            {
+                // [a1, a2, b3, b0]. EXT already supplies three lanes.
+                a.ext(out.b16(), out.b16(), in.b16(), 4);
+                a.ins(out.s(2), in.s(3));
+            }
+            else if (imm8 == 0x94)
+            {
+                // [a0, a1, b1, b2]. Insert the middle pair together.
+                a.ext(v29.b16(), in.b16(), in.b16(), 4);
+                a.ins(out.d(1), v29.d(0));
+            }
             else
             {
                 for (unsigned i = 0; i < 4; ++i)

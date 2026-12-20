@@ -369,6 +369,23 @@ namespace bjit::tests
             }, { 2, 3, 4, 1, 3, 3, 6, 6, 7, 7, 7, 7 });
         });
 
+        const TestCase ShufflePairs("Mixed SHUFPS rotations and middle pairs select the correct source", []
+        {
+            Expect("mixed lane pairs", { 1, 2, 3, 4, 5, 6, 7, 8 }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.movups(x86::xmm1, In(4, 16));
+                a.shufps(x86::xmm0, x86::xmm1, 0x39);
+                a.movups(Out(0, 16), x86::xmm0);
+                a.shufps(x86::xmm0, In(4, 16), 0x94);
+                a.movups(Out(4, 16), x86::xmm0);
+                a.unpckhps(x86::xmm1, x86::xmm0);
+                a.shufps(x86::xmm0, x86::xmm1, 0x94);
+                a.movups(Out(8, 16), x86::xmm0);
+                a.movups(Out(12, 16), x86::xmm1);
+            }, { 2, 3, 8, 5, 2, 3, 6, 7, 2, 3, 6, 8, 7, 6, 8, 7 });
+        });
+
         const TestCase ShuffleMasks("All SHUFPS lane orders work from a copied or aliased source", []
         {
             for (int base = 0; base < 256; base += 8)
