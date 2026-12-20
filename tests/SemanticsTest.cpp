@@ -1200,6 +1200,25 @@ namespace bjit::tests
             Expect("positive", { 1, 0x800, 0, 0 }, 0, guards, { { 1, 0x800, 1, 0 }, 0, AllFlags });
         });
 
+        const TestCase SignGuard("A signed TEST exits on bit 31 and retains the original result", []
+        {
+            const auto guards = [](A& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::eax, x86::eax);
+                a.mov(x86::eax, 0);
+                a.jl(done);
+                a.test(x86::edx, x86::edx);
+                a.jge(done);
+                a.add(x86::ecx, 1);
+                a.bind(done);
+            };
+            Expect("old sign", { 0x80000001, 0, 3, 0 }, 0, guards, { { 0, 0, 3, 0 }, 0x80, AllFlags });
+            Expect("zero", { 1, 0, 3, 0 }, 0, guards, { { 0, 0, 3, 0 }, 0x44, AllFlags });
+            Expect("positive", { 0, 0, 3, 3 }, 0, guards, { { 0, 0, 3, 3 }, 4, AllFlags });
+            Expect("fallthrough", { 1, 0, 3, 0x80000000 }, 0, guards, { { 0, 0, 4, 0x80000000 }, 0, AllFlags });
+        });
+
         const TestCase NarrowGuards("Byte and word comparisons keep width-specific flags on exit", []
         {
             const auto guards = [](A& a)

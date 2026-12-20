@@ -204,6 +204,15 @@ namespace bjit::translate
             CopyStore
         };
 
+        /// Which part of a signed TEST the taken edge observes.
+        enum class SignedTest : std::uint8_t
+        {
+            None,
+            Compare,
+            Negative,
+            Nonnegative
+        };
+
         /// How a guest instruction makes its flags available.
         struct FlagPlan
         {
@@ -215,7 +224,7 @@ namespace bjit::translate
             bool MultiplyAdd : 1;                   ///< IMUL and ADD share a single MADD.
             bool TestStatus : 1;                    ///< Forward C0, C2 and C3 to TEST AH.
             bool FloatAH : 1;                       ///< Direct LAHF from FCMP.
-            bool SignedTest : 1;                    ///< Signed condition on a full-width TEST result.
+            SignedTest Sign : 2;                    ///< Signed condition on a full-width TEST result.
             bool BitBranch : 1;                     ///< A single tested bit feeds TBZ or TBNZ.
             ByteAction Scan : 2;                    ///< MOV in a vectorized byte loop.
             bool SaveResult : 1;                    ///< Keep a comparison across intervening instructions.
@@ -582,7 +591,7 @@ namespace bjit::translate
                 guarded = live.Guarded;
                 signCorrection = live.SignCorrection;
                 multiplyAdd = live.MultiplyAdd;
-                signedTest = live.SignedTest;
+                signedTest = live.Sign;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
                 anotherCall = live.AnotherCall;
@@ -757,7 +766,7 @@ namespace bjit::translate
             bool multiplyAdd = false;                    ///< Emit the combined result at the multiply.
             bool testStatus = false;                     ///< An x87 status test consumes the comparison bits directly.
             bool floatAH = false;                        ///< FCMP provides the value of AH.
-            bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
+            SignedTest signedTest = SignedTest::None;    ///< Signed TEST guard, distinct from a floating comparison.
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
             unsigned shiftedAt = 0;                      ///< Index of an operation with a folded shift.
             Gp shiftedInput;                             ///< Value before the folded shift.
@@ -1660,14 +1669,18 @@ namespace bjit::translate
                         a.b(*selection, target);
                         return;
                     }
-                    if (signedTest || *directBranch == CondCode::kNE)
+                    if (signedTest != SignedTest::None || *directBranch == CondCode::kNE)
                     {
                         const auto target = a.new_label();
                         testExits.push_back({ target, taken, comparison, comparisonWidth, bitBranch ? bitResult : 0 });
-                        if (signedTest)
+                        if (signedTest == SignedTest::Negative)
+                            a.tbnz(comparison, 31, target);
+                        else if (signedTest == SignedTest::Nonnegative)
+                            a.tbz(comparison, 31, target);
+                        else if (signedTest == SignedTest::Compare)
                         {
-                            // TEST clears OF. A signed branch can consume N
-                            // and Z directly, including zero on a JLE exit.
+                            // JLE and JG also need Z. A long branch over
+                            // arbitrary rule output needs the wider B.cond.
                             a.cmp(comparison, 0);
                             a.b(*directBranch, target);
                         }
@@ -4386,7 +4399,13 @@ namespace bjit::translate
                                 after[i].Branch = CondCode::kNE;
                             else
                             {
-                                after[i].SignedTest = true;
+                                // TEST clears OF, so JL and JGE only inspect the sign.
+                                if (!ruledTail && (jump == ZYDIS_MNEMONIC_JS || jump == ZYDIS_MNEMONIC_JL))
+                                    after[i].Sign = SignedTest::Negative;
+                                else if (!ruledTail && (jump == ZYDIS_MNEMONIC_JNS || jump == ZYDIS_MNEMONIC_JNL))
+                                    after[i].Sign = SignedTest::Nonnegative;
+                                else
+                                    after[i].Sign = SignedTest::Compare;
                                 after[i].Branch = SubtractCondition(instruction.opcode);
                             }
                             auto& test = after[*source];
@@ -4394,7 +4413,7 @@ namespace bjit::translate
                             // A ruled tail can contain arbitrary amounts of code,
                             // beyond the short displacement of a bit branch.
                             const auto& mask = producer.Operands[1];
-                            if (!after[i].SignedTest && !test.SaveResult && !ruledTail && producer.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && mask.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                            if (after[i].Sign == SignedTest::None && !test.SaveResult && !ruledTail && producer.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && mask.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
                                 std::has_single_bit(std::uint32_t(mask.imm.value.u) & (0xffffffffu >> (32 - producer.Operands[0].size))))
                                 test.BitBranch = after[i].BitBranch = true;
                         }

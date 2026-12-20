@@ -289,6 +289,12 @@ namespace bjit::benchmarks
             {
                 ebx += ecx;
             }) },
+                { "sign guard", &Program::SignGuard, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx * 0x10000001u;
+                if (!(value >> 31))
+                    ebx = (ebx + value) ^ ecx;
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;
