@@ -9,23 +9,11 @@
 namespace bjit::translate::aarch64
 {
     /// @param prefix Instructions through the conditional jump.
-    /// @return The integer comparison whose result the jump can consume.
-    inline std::optional<std::size_t> IntegerComparison(std::span<const DecodedInstruction> prefix)
+    /// @return The comparison whose result the jump can consume.
+    inline std::optional<std::size_t> BranchSource(std::span<const DecodedInstruction> prefix)
     {
         const auto& instruction = prefix.back().Instruction;
         const auto jump = instruction.mnemonic;
-        // Only an adjacent CMP can keep both inputs and NZCV until
-        // the exit. Parity has no corresponding AArch64 condition.
-        if (prefix.size() > 1 && instruction.opcode >= 0x70 && instruction.opcode <= 0x8F && jump != ZYDIS_MNEMONIC_JP && jump != ZYDIS_MNEMONIC_JNP)
-        {
-            const auto& prev = prefix[prefix.size() - 2];
-            if (prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && prev.Operands[0].size == 32 && !prev.IsBarrier() && !prev.Ruled)
-                return prefix.size() - 2;
-        }
-        const bool zero = jump == ZYDIS_MNEMONIC_JZ || jump == ZYDIS_MNEMONIC_JNZ || jump == ZYDIS_MNEMONIC_JBE || jump == ZYDIS_MNEMONIC_JNBE;
-        if (!zero && jump != ZYDIS_MNEMONIC_JS && jump != ZYDIS_MNEMONIC_JNS && jump != ZYDIS_MNEMONIC_JL && jump != ZYDIS_MNEMONIC_JNL &&
-            jump != ZYDIS_MNEMONIC_JLE && jump != ZYDIS_MNEMONIC_JNLE)
-            return std::nullopt;
         for (auto i = prefix.size() - 1; i-- > 0;)
         {
             const auto& ins = prefix[i];
@@ -33,15 +21,25 @@ namespace bjit::translate::aarch64
                 break;
             switch (ins.Instruction.mnemonic)
             {
+            case ZYDIS_MNEMONIC_COMISS:
+            case ZYDIS_MNEMONIC_UCOMISS:
+                return i;
             case ZYDIS_MNEMONIC_CMP:
-                if (jump == ZYDIS_MNEMONIC_JZ)
+                // Only an adjacent CMP can keep both inputs and NZCV until
+                // the exit. Parity has no corresponding AArch64 condition.
+                if (jump == ZYDIS_MNEMONIC_JZ ||
+                    (i + 2 == prefix.size() && ins.Operands[0].size == 32 && instruction.opcode >= 0x70 && instruction.opcode <= 0x8F &&
+                     jump != ZYDIS_MNEMONIC_JP && jump != ZYDIS_MNEMONIC_JNP))
                     return i;
                 return std::nullopt;
             case ZYDIS_MNEMONIC_TEST:
-                if (zero || ins.Operands[0].size == 32)
+                if (jump == ZYDIS_MNEMONIC_JZ || jump == ZYDIS_MNEMONIC_JNZ || jump == ZYDIS_MNEMONIC_JBE || jump == ZYDIS_MNEMONIC_JNBE)
+                    return i;
+                if (ins.Operands[0].size == 32 && (jump == ZYDIS_MNEMONIC_JS || jump == ZYDIS_MNEMONIC_JNS || jump == ZYDIS_MNEMONIC_JL ||
+                                                   jump == ZYDIS_MNEMONIC_JNL || jump == ZYDIS_MNEMONIC_JLE || jump == ZYDIS_MNEMONIC_JNLE))
                     return i;
                 return std::nullopt;
-            // These leave both EFLAGS and the reserved result register intact.
+            // These leave EFLAGS, NZCV and the reserved result register intact.
             case ZYDIS_MNEMONIC_PUSH:
             case ZYDIS_MNEMONIC_POP:
             case ZYDIS_MNEMONIC_MOV:

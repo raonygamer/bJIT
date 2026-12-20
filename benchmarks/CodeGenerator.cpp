@@ -787,28 +787,37 @@ namespace bjit::benchmarks
             a.cvttss2si(x86::edx, x86::xmm0);
             a.add(x86::ebx, x86::edx);
         }) });
-        named.push_back({ &program.Bounds, generator.Kernel([&]
+        const auto bounds = [&](guest::Address& address, bool scheduled)
         {
-            const Label outside = a.new_label();
-            a.mov(x86::edx, 32);
-            a.cvtsi2ss(x86::xmm1, x86::edx);
-            a.mov(x86::edx, 991);
-            a.cvtsi2ss(x86::xmm2, x86::edx);
-            a.mov(x86::edx, x86::ecx);
-            a.and_(x86::edx, 1023);
-            for (const int mask : { 0, 341, 1023 })
+            named.push_back({ &address, generator.Kernel([&]
             {
-                if (mask)
-                    a.xor_(x86::edx, mask);
-                a.cvtsi2ss(x86::xmm0, x86::edx);
-                a.comiss(x86::xmm0, x86::xmm1);
-                a.jb(outside);
-                a.comiss(x86::xmm2, x86::xmm0);
-                a.jb(outside);
-            }
-            a.add(x86::ebx, x86::ecx);
-            a.bind(outside);
-        }) });
+                const Label outside = a.new_label();
+                a.mov(x86::edx, 32);
+                a.cvtsi2ss(x86::xmm1, x86::edx);
+                a.mov(x86::edx, 991);
+                a.cvtsi2ss(x86::xmm2, x86::edx);
+                a.mov(x86::edx, x86::ecx);
+                a.and_(x86::edx, 1023);
+                for (const int mask : { 0, 341, 1023 })
+                {
+                    if (mask)
+                        a.xor_(x86::edx, mask);
+                    a.cvtsi2ss(x86::xmm0, x86::edx);
+                    a.comiss(x86::xmm0, x86::xmm1);
+                    if (scheduled)
+                        a.movaps(x86::xmm3, x86::xmm2);
+                    a.jb(outside);
+                    a.comiss(scheduled ? x86::xmm3 : x86::xmm2, x86::xmm0);
+                    if (scheduled)
+                        a.mov(x86::esi, x86::ecx);
+                    a.jb(outside);
+                }
+                a.add(x86::ebx, x86::ecx);
+                a.bind(outside);
+            }) });
+        };
+        bounds(program.Bounds, false);
+        bounds(program.ScheduledBounds, true);
         const auto scalarReturn = [&](guest::Address& address, bool pointer)
         {
             named.push_back({ &address, generator.Kernel([&]

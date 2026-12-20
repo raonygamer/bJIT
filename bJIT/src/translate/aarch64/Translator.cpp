@@ -188,6 +188,7 @@ namespace bjit::translate
             bool BitBranch;                 ///< A single tested bit feeds TBZ or TBNZ.
             bool SaveResult;                ///< Keep a comparison across intervening instructions.
             unsigned Live;                  ///< Output flags needed in guest registers.
+            std::optional<CondCode> Native; ///< NZCV is still valid after packing live guest flags.
             std::optional<CondCode> Branch; ///< A jump using the preceding comparison directly.
         };
 
@@ -428,6 +429,7 @@ namespace bjit::translate
                 rewrite = action;
                 flagsLive = live.Live;
                 directBranch = live.Branch;
+                nativeBranch = live.Native;
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
@@ -553,6 +555,7 @@ namespace bjit::translate
             unsigned flagsLive = ArithmeticFlags;        ///< Live output flags.
             WritePlan marks;                             ///< Coalesced stores.
             StackForwarding::Action rewrite;             ///< T2 plan.
+            std::optional<CondCode> nativeBranch;        ///< Native condition with complete guest flags.
             std::optional<CondCode> directBranch;        ///< Branch before packing flags.
             Label startLabel;                            ///< Direct entry for a linked loop.
             bool pendingMask = false;                    ///< A following AND consumes the subtraction condition.
@@ -1256,7 +1259,9 @@ namespace bjit::translate
                     return;
                 }
                 const Label fall = a.new_label();
-                if (op == ZYDIS_MNEMONIC_JECXZ || op == ZYDIS_MNEMONIC_JCXZ)
+                if (nativeBranch)
+                    a.b(arm::negate_cond(*nativeBranch), fall);
+                else if (op == ZYDIS_MNEMONIC_JECXZ || op == ZYDIS_MNEMONIC_JCXZ)
                 {
                     if (op == ZYDIS_MNEMONIC_JCXZ)
                     {
@@ -2613,15 +2618,27 @@ namespace bjit::translate
                 }
                 // A following overwrite makes EFLAGS dead only along the
                 // fallthrough. Consume the result directly at the branch.
-                if (!live && i && !debug && !ins.Ruled && !ins.IsBarrier() && instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
+                if (i && !debug && !ins.Ruled && !ins.IsBarrier() && category == ZYDIS_CATEGORY_COND_BR)
                 {
-                    const auto& prev = block[i - 1];
-                    const auto op = prev.Instruction.mnemonic;
-                    if (!prev.Ruled && (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS))
-                        after[i].Branch = FloatCondition(instruction.mnemonic);
-                    else if (const auto source = aarch64::IntegerComparison(block.first(i + 1)))
+                    if (const auto source = aarch64::BranchSource(block.first(i + 1)))
                     {
-                        if (op == ZYDIS_MNEMONIC_CMP && instruction.mnemonic != ZYDIS_MNEMONIC_JZ)
+                        const auto& producer = block[*source];
+                        const auto op = producer.Instruction.mnemonic;
+                        if (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS)
+                        {
+                            // Packing the guest flags leaves FCMP's NZCV intact.
+                            auto& condition = live ? after[i].Native : after[i].Branch;
+                            condition = FloatCondition(instruction.mnemonic);
+                        }
+                        else if (live)
+                        {
+                            // The zero-immediate shortcut emits no SUBS.
+                            const auto& rhs = producer.Operands[1];
+                            if (op == ZYDIS_MNEMONIC_CMP && *source + 1 == i && producer.Operands[0].size == 32 &&
+                                (rhs.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || std::uint32_t(rhs.imm.value.u)))
+                                after[i].Native = SubtractCondition(instruction.opcode);
+                        }
+                        else if (op == ZYDIS_MNEMONIC_CMP && instruction.mnemonic != ZYDIS_MNEMONIC_JZ)
                         {
                             const auto condition = SubtractCondition(instruction.opcode);
                             after[i - 1].Select = condition;
@@ -2645,7 +2662,6 @@ namespace bjit::translate
                             test.SaveResult = SaveComparison(block.subspan(*source, i - *source));
                             // A ruled tail can contain arbitrary amounts of code,
                             // beyond the short displacement of a bit branch.
-                            const auto& producer = block[*source];
                             const auto& mask = producer.Operands[1];
                             if (!after[i].SignedTest && !test.SaveResult && !ruledTail && producer.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && mask.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
                                 std::has_single_bit(std::uint32_t(mask.imm.value.u) & (0xffffffffu >> (32 - producer.Operands[0].size))))

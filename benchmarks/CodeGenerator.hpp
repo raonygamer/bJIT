@@ -49,6 +49,7 @@ namespace bjit::benchmarks
         guest::Address SSE = 0;              ///< A micro kernel: scalar single-precision multiply and add.
         guest::Address ScalarChain = 0;      ///< Scalar arithmetic starting with cleared upper lanes.
         guest::Address LengthSquared = 0;    ///< Three squares summed with SSE1 shuffles.
+        guest::Address ScheduledBounds = 0;  ///< SSE comparisons separated from jumps by moves.
         guest::Address Bounds = 0;           ///< Six early exits testing three scalar coordinates.
         guest::Address StackReturn = 0;      ///< Transfer a scalar directly through ESP.
         guest::Address ScalarReturn = 0;     ///< Round-trip an SSE scalar through a float return slot.

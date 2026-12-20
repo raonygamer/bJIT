@@ -103,6 +103,18 @@ namespace bjit::benchmarks
             ebx += ((ebx & 1023) + 1) * 2;
         });
 
+        /// The reference for SSE bounds checks in both instruction orders.
+        const auto Bounds = Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+        {
+            const auto inside = [](unsigned value)
+            {
+                return value >= 32 && value <= 991;
+            };
+            const unsigned x = ecx & 1023;
+            if (inside(x) && inside(x ^ 341) && inside(x ^ 682))
+                ebx += ecx;
+        });
+
         /// Lists the micro kernels in the order they run.
         ///
         /// @param scale What each kernel's iterations are multiplied by, with at least one
@@ -220,16 +232,8 @@ namespace bjit::benchmarks
                 const auto x = ecx & 1023;
                 ebx += x * x + 2 * (x + 1) * (x + 1);
             }) },
-                { "sse bounds", &Program::Bounds, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
-            {
-                const auto inside = [](unsigned value)
-                {
-                    return value >= 32 && value <= 991;
-                };
-                const unsigned x = ecx & 1023;
-                if (inside(x) && inside(x ^ 341) && inside(x ^ 682))
-                    ebx += ecx;
-            }) },
+                { "sse bounds", &Program::Bounds, n(50e6), Bounds },
+                { "sse bounds scheduled", &Program::ScheduledBounds, n(50e6), Bounds },
                 { "x87 scalar return", &Program::ScalarReturn, n(50e6), DoubleScalar },
                 { "x87 stack return", &Program::StackReturn, n(50e6), DoubleScalar },
                 { "x87", &Program::X87, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)

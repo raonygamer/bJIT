@@ -160,10 +160,8 @@ namespace bjit::translate
                 return { address, false };
             if (follow && count && instruction.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
             {
-                const auto previous = decoded[count - 1].Instruction.mnemonic;
-                const bool floating = previous == ZYDIS_MNEMONIC_COMISS || previous == ZYDIS_MNEMONIC_UCOMISS;
                 const auto& target = instruction.Operands[0];
-                if (target.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && target.imm.is_relative && target.imm.value.s > 0 && (floating || aarch64::IntegerComparison(decoded)))
+                if (target.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && target.imm.is_relative && target.imm.value.s > 0 && aarch64::BranchSource(decoded))
                 {
                     limit = std::min(limit, std::uint64_t(address) + target.imm.value.s);
                     continue;

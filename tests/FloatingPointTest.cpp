@@ -529,6 +529,30 @@ namespace bjit::tests
 
         const TestCase CompareBranches("Floating branches preserve flags on shared exits and live fallthroughs", []
         {
+            Expect("scheduled floating guards", { Bits(1.f), Bits(2.f), Bits(NaN) }, [](A& a)
+            {
+                const auto check = [&](int left, int to)
+                {
+                    const auto end = a.new_label();
+                    a.movss(x86::xmm0, In(left));
+                    a.ucomiss(x86::xmm0, In(0));
+                    a.movaps(x86::xmm1, x86::xmm0);
+                    a.movss(x86::xmm0, In(1));
+                    a.jp(end);
+                    a.comiss(x86::xmm1, x86::xmm0);
+                    a.mov(x86::eax, 0);
+                    a.jb(end);
+                    a.comiss(x86::xmm1, In(1));
+                    a.movss(x86::xmm1, In(2));
+                    a.jbe(end);
+                    a.mov(x86::eax, 1);
+                    a.bind(end);
+                    StoreFlags(a, to);
+                };
+                check(0, 0);
+                check(1, 1);
+                check(2, 2);
+            }, { 1, 0x40, 0x45 });
             Expect("comiss branches", { Bits(1.f), Bits(2.f), Bits(NaN) }, [](A& a)
             {
                 const auto check = [&](int left, int right, int to)
