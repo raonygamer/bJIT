@@ -1574,6 +1574,59 @@ namespace bjit::translate
                     ResultFlags(result, 32);
             }
 
+            /// @param subtract Use inverted carry for a borrow.
+            /// @param reg Full-width destination.
+            /// @param src Register, immediate or memory addend.
+            void WordCarry(bool subtract, ZydisRegister reg, const ZydisDecodedOperand& src)
+            {
+                const auto result = Register(reg);
+                // SBB r,r produces -CF and preserves CF. Subtracting -1
+                // with that borrow maps the mask to +1 or -1.
+                if (subtract && !flagsLive && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && std::uint32_t(src.imm.value.u) == 0xffffffffu &&
+                    block.T2 && !block.Debug && index && !decoded[index].IsBarrier() && !decoded[index].Ruled)
+                {
+                    const auto& prev = decoded[index - 1];
+                    if (!prev.IsBarrier() && !prev.Ruled && prev.Instruction.mnemonic == ZYDIS_MNEMONIC_SBB &&
+                        prev.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && prev.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                        prev.Operands[0].reg.value == reg && prev.Operands[1].reg.value == reg)
+                    {
+                        a.orr(result, result, 1);
+                        return;
+                    }
+                }
+                const auto rhs = Read(src, w9);
+                if (flagsLive & ZYDIS_CPUFLAG_AF)
+                    a.eor(w11, result, rhs);
+                // An adjacent ADD or SUB already set C in the right sense.
+                if (!selection)
+                {
+                    if (subtract)
+                        a.eor(w12, CV, 1u << CarryBit);
+                    a.msr(Predicate::SysReg::kNZCV, subtract ? x12 : CV.x());
+                }
+                const bool update = flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF);
+                if (subtract)
+                {
+                    if (update)
+                        a.sbcs(result, result, rhs);
+                    else
+                        a.sbc(result, result, rhs);
+                }
+                else if (update)
+                    a.adcs(result, result, rhs);
+                else
+                    a.adc(result, result, rhs);
+                if (update)
+                {
+                    a.mrs(CV.x(), Predicate::SysReg::kNZCV);
+                    if (subtract && (flagsLive & ZYDIS_CPUFLAG_CF))
+                        a.eor(CV, CV, 1u << CarryBit);
+                }
+                if (flagsLive & ZYDIS_CPUFLAG_AF)
+                    a.eor(Auxiliary, w11, result);
+                ResultFlags(result, 32);
+            }
+
             /// SBB of a register with itself produces either zero or all ones.
             /// @param dst The register receiving the mask.
             void BorrowMask(const ZydisDecodedOperand& dst)
@@ -1630,6 +1683,11 @@ namespace bjit::translate
                 if (op == ZYDIS_MNEMONIC_SBB && !mem && src.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.reg.value == src.reg.value)
                 {
                     BorrowMask(dst);
+                    return;
+                }
+                if (!mem && bits == 32 && (op == ZYDIS_MNEMONIC_ADC || op == ZYDIS_MNEMONIC_SBB))
+                {
+                    WordCarry(op == ZYDIS_MNEMONIC_SBB, dst.reg.value, src);
                     return;
                 }
                 if ((loopBranch || selection) && op == ZYDIS_MNEMONIC_TEST)
@@ -3312,16 +3370,19 @@ namespace bjit::translate
                         after[i - 1].Select = after[i].Select;
                     }
                 }
-                if (!live && options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && instruction.mnemonic == ZYDIS_MNEMONIC_SBB &&
-                    ins.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && ins.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER && ins.Operands[0].reg.value == ins.Operands[1].reg.value)
+                if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled &&
+                    (instruction.mnemonic == ZYDIS_MNEMONIC_SBB || instruction.mnemonic == ZYDIS_MNEMONIC_ADC) &&
+                    ins.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER)
                 {
                     const auto& prev = block[i - 1];
                     const auto op = prev.Instruction.mnemonic;
-                    if (!prev.Ruled && prev.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && prev.Operands[0].size == 32 &&
-                        (op == ZYDIS_MNEMONIC_NEG || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_CMP))
+                    const bool add = instruction.mnemonic == ZYDIS_MNEMONIC_ADC;
+                    const bool mask = !add && ins.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER && ins.Operands[0].reg.value == ins.Operands[1].reg.value;
+                    if (!prev.IsBarrier() && !prev.Ruled && prev.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && prev.Operands[0].size == 32 &&
+                        (mask ? !live : ins.Operands[0].size == 32) &&
+                        (add ? op == ZYDIS_MNEMONIC_ADD : (op == ZYDIS_MNEMONIC_NEG || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_CMP)))
                     {
-                        after[i].Select = CondCode::kCC;
-                        after[i - 1].Select = CondCode::kCC;
+                        after[i].Select = after[i - 1].Select = add ? CondCode::kCS : CondCode::kCC;
                     }
                 }
                 if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && block[i - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_MOV)

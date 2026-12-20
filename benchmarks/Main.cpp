@@ -330,6 +330,15 @@ namespace bjit::benchmarks
                 for (unsigned i = 0; i < 4; ++i)
                     ebx += ((word >> (i * 8 + 7)) & 1) * (0x1111u << i);
             }) },
+                { "carry chain", &Program::CarryChain, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto sum = std::uint64_t(ebx) + 0x71234567u;
+                ebx = std::uint32_t(sum) + ecx + std::uint32_t(sum >> 32);
+            }) },
+                { "carry sign", &Program::BorrowSign, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += ebx < ecx ? 0xffffffffu : 1u;
+            }) },
                 { "scalar reload bits", &Program::ScalarBits, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += ecx;

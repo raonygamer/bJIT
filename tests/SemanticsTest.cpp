@@ -1302,6 +1302,26 @@ namespace bjit::tests
                     a.sbb(x86::eax, -1);
                 }, { { carry ? 0xFFFFFFFFu : 1u, 0, 0, 0 }, Carry, Carry | Zero, 0 });
             }
+            Expect("add then adc with signed overflow", { 0xffffffff, 0x7fffffff, 0, 0 }, 0, [](A& a)
+            {
+                a.add(x86::eax, 1);
+                a.adc(x86::ebx, x86::ecx);
+            }, { { 0, 0x80000000, 0, 0 }, 0x884, AllFlags });
+            Expect("sub then sbb from memory", { 0, 0x80000000, 0, 0 }, 0, [](A& a)
+            {
+                a.sub(x86::eax, 1);
+                a.sbb(x86::ebx, x86::dword_ptr(Buffer));
+            }, { { 0xffffffff, 0x7fffffff, 0, 0 }, 0x804, AllFlags });
+            for (const bool borrow : { false, true })
+            {
+                Expect(borrow ? "negative step" : "positive step", { 3, 0, borrow ? 4u : 3u, 0 }, 0, [](A& a)
+                {
+                    a.cmp(x86::eax, x86::ecx);
+                    a.sbb(x86::edx, x86::edx);
+                    a.sbb(x86::edx, -1);
+                    a.test(x86::edx, x86::edx);
+                }, { { 3, 0, borrow ? 4u : 3u, borrow ? 0xffffffffu : 1u }, borrow ? 0x84u : 0u, AllFlags });
+            }
             // ADC on CMP's borrow, then SBB on ADC's carry: neither's flags are kept.
             Expect("cmp; adc; sbb, borrow", { 0x10, 2, 1, 2 }, 0, [](A& a)
             {
