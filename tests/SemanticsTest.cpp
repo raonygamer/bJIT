@@ -1685,6 +1685,38 @@ namespace bjit::tests
             }, { { 0, 7, 0, 1 }, 0x95, AllFlags | 16 });
         });
 
+        const TestCase ConditionalArithmetic("A guarded sum or increment can discard only unobserved flags", []
+        {
+            Expect("add, increment and skip clear", { 3, 7, 0, 0 }, 0, [](A& a)
+            {
+                const auto first = a.new_label();
+                const auto second = a.new_label();
+                const auto third = a.new_label();
+                a.test(x86::al, 2);
+                a.jz(first);
+                a.add(x86::ebx, x86::eax);
+                a.bind(first);
+                a.cmp(x86::ebx, 9);
+                a.jbe(second);
+                a.inc(x86::ebx);
+                a.bind(second);
+                a.cmp(x86::ebx, 11);
+                a.je(third);
+                a.xor_(x86::ebx, x86::ebx);
+                a.bind(third);
+                a.add(x86::ebx, 1);
+            }, { { 3, 12, 0, 0 }, 4, AllFlags });
+            Expect("skipped addition retains borrow", { 0, 9, 0, 0 }, 0, [](A& a)
+            {
+                const auto done = a.new_label();
+                a.cmp(x86::eax, 1);
+                a.jb(done);
+                a.add(x86::ebx, 3);
+                a.bind(done);
+                a.adc(x86::ebx, 1);
+            }, { { 0, 11, 0, 0 }, 0, AllFlags });
+        });
+
         const TestCase ConditionalMemory("Skipped memory operations leave the destination and cached addresses alone", []
         {
             Expect("skip null load before accumulator update", { 5, 0, Buffer, 0 }, 9, [](A& a)

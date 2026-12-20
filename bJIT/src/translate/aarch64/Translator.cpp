@@ -210,6 +210,7 @@ namespace bjit::translate
             std::optional<CondCode> Select;         ///< Subtraction feeding a conditional operation.
             std::optional<LoopBranch> Loop;         ///< Condition on the block's own back edge.
             std::optional<std::uint8_t> CopySource; ///< Register feeding a folded MOV and operation.
+            bool Guarded : 1;                       ///< A short forward branch controls this assignment.
             bool SignCorrection : 1;                ///< A nonnegative input skips a floating addition.
             bool MultiplyAdd : 1;                   ///< IMUL and ADD share a single MADD.
             bool TestStatus : 1;                    ///< Forward C0, C2 and C3 to TEST AH.
@@ -578,6 +579,7 @@ namespace bjit::translate
                 copySource = live.CopySource;
                 floatAH = live.FloatAH;
                 testStatus = live.TestStatus;
+                guarded = live.Guarded;
                 signCorrection = live.SignCorrection;
                 multiplyAdd = live.MultiplyAdd;
                 signedTest = live.SignedTest;
@@ -731,6 +733,7 @@ namespace bjit::translate
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<LoopBranch> loopBranch;        ///< Native back edge.
             std::optional<std::uint8_t> copySource;      ///< Original source of a register copy.
+            bool guarded = false;                        ///< Only update the destination on the fallthrough.
             bool signCorrection = false;                 ///< Branch and FADD share the current FP allocation.
             bool multiplyAdd = false;                    ///< Emit the combined result at the multiply.
             bool testStatus = false;                     ///< An x87 status test consumes the comparison bits directly.
@@ -3464,7 +3467,7 @@ namespace bjit::translate
                 globalAddress.reset();
                 return;
             }
-            if (selection && (op == ZYDIS_MNEMONIC_MOV || op == ZYDIS_MNEMONIC_MOVSS))
+            if (guarded)
             {
                 ConditionalAssignment();
                 return;
@@ -4297,10 +4300,16 @@ namespace bjit::translate
                         }
                         if (options.T2 && i + 1 < block.size() && marks[i + 1].Mark == WritePlan::Kind::Own && aarch64::SkipsAssignment(ins, block[i + 1]))
                         {
-                            if (const auto keep = KeepCondition(producer, instruction, live))
+                            // Only the fallthrough writes arithmetic flags. A
+                            // later reader must see the right path's flags.
+                            const auto update = block[i + 1].Instruction.mnemonic;
+                            const bool move = update == ZYDIS_MNEMONIC_MOV || update == ZYDIS_MNEMONIC_MOVSS;
+                            const bool dead = !after[i + 1].Live && !after[i + 1].Select;
+                            if (const auto keep = KeepCondition(producer, instruction, live); keep && (move || dead))
                             {
                                 // Both paths reach the same continuation, so only
                                 // its actual flag reads survive the assignment.
+                                after[i + 1].Guarded = true;
                                 after[*source].Select = after[i].Select = after[i + 1].Select = keep;
                                 after[i].Live = live;
                                 continue;
@@ -4749,7 +4758,21 @@ namespace bjit::translate
         if (!load && dst.type != ZYDIS_OPERAND_TYPE_MEMORY)
         {
             const auto out = Register(dst.reg.value);
-            a.csel(out, out, Read(src, w8), *selection);
+            const auto op = ins.Instruction.mnemonic;
+            if (op == ZYDIS_MNEMONIC_INC)
+                a.csinc(out, out, out, *selection);
+            else if (op == ZYDIS_MNEMONIC_XOR)
+                a.csel(out, out, wzr, *selection);
+            else if (op == ZYDIS_MNEMONIC_ADD)
+            {
+                if (src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                    Offset(w8, out, std::int32_t(src.imm.value.s));
+                else
+                    a.add(w8, out, Register(src.reg.value));
+                a.csel(out, out, w8, *selection);
+            }
+            else
+                a.csel(out, out, Read(src, w8), *selection);
             return;
         }
 

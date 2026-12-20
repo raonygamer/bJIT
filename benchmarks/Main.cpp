@@ -277,6 +277,14 @@ namespace bjit::benchmarks
                 ebx += value;
                 ebx ^= 0u - (value >> 31);
             }) },
+                { "conditional sum", &Program::ConditionalSum, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                if (ecx & 2)
+                    ebx += ecx;
+                if (ebx > ecx)
+                    ++ebx;
+                ebx += ecx;
+            }) },
                 { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx + 1) & 0xffff;

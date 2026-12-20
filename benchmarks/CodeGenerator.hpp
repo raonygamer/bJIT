@@ -43,6 +43,7 @@ namespace bjit::benchmarks
         guest::Address FieldChain = 0;       ///< Follow a ring of four linked records through short field offsets.
         guest::Address TruncateCall = 0;     ///< Call a floating point conversion helper.
         guest::Address TruncateTarget = 0;   ///< Conversion helper replaced by an ARM64 rule.
+        guest::Address ConditionalSum = 0;   ///< Conditionally add an offset and increment a counter.
         guest::Address GlobalCounter = 0;    ///< Increment and reload a 16-bit global.
         guest::Address FieldOffsets = 0;     ///< A chain of LEAs with large signed displacements.
         guest::Address TableOffsets = 0;     ///< Indexed loads from a constant table.

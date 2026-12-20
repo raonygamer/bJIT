@@ -55,6 +55,13 @@ namespace bjit::translate::aarch64
             return arg.type == ZYDIS_OPERAND_TYPE_REGISTER && arg.reg.value >= ZYDIS_REGISTER_EAX && arg.reg.value <= ZYDIS_REGISTER_EDI;
         };
         const auto op = move.Instruction.mnemonic;
+        // Arithmetic needs an additional liveness check at the join.
+        if (op == ZYDIS_MNEMONIC_INC)
+            return word(dst);
+        if (op == ZYDIS_MNEMONIC_ADD)
+            return word(dst) && (word(src) || src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE);
+        if (op == ZYDIS_MNEMONIC_XOR)
+            return word(dst) && word(src) && dst.reg.value == src.reg.value;
         const bool scalar = op == ZYDIS_MNEMONIC_MOVSS;
         if (!scalar && op != ZYDIS_MNEMONIC_MOV)
             return false;
