@@ -357,6 +357,13 @@ namespace bjit::translate
                         StoreResult(exit.Value, exit.Width, true);
                     Direct(exit.Address, false);
                 }
+                for (const auto& exit : compareExits)
+                {
+                    a.bind(exit.Slot);
+                    const auto& operands = decoded[exit.Source].Operands;
+                    WordArithmetic(ZYDIS_MNEMONIC_CMP, operands[0], operands[1], true);
+                    Direct(exit.Address, false);
+                }
                 for (const auto& exit : floatExits)
                 {
                     a.bind(exit.Slot);
@@ -491,6 +498,14 @@ namespace bjit::translate
                 guest::Address Address; ///< Direct successor.
             };
 
+            /// The taken path after an adjacent CMP and conditional jump.
+            struct CompareExit
+            {
+                Label Slot;             ///< Branch target.
+                guest::Address Address; ///< Guest destination.
+                unsigned Source;        ///< CMP that produced NZCV and W28.
+            };
+
             /// A nonzero TEST result still supplies sign and parity on exit.
             struct TestExit
             {
@@ -542,6 +557,7 @@ namespace bjit::translate
             std::uint32_t bitResult = 0;                 ///< Sign-extended result on the taken TBNZ path.
             bool saveResult = false;                     ///< The result must survive guest moves.
             unsigned comparisonWidth = 0;                ///< TEST operand width.
+            std::vector<CompareExit> compareExits;       ///< Signed and unsigned integer exits.
             std::vector<TestExit> nonzeroExits;          ///< Taken TEST/JNZ paths.
             Gp comparison;                               ///< Integer result consumed by an adjacent JZ.
             std::vector<Link> equalExits;                ///< Taken paths that need the flags for equality.
@@ -1155,6 +1171,13 @@ namespace bjit::translate
                 }
                 if (directBranch)
                 {
+                    if (selection)
+                    {
+                        const auto target = a.new_label();
+                        compareExits.push_back({ target, taken, index - 1 });
+                        a.b(*selection, target);
+                        return;
+                    }
                     if (*directBranch == CondCode::kNE)
                     {
                         const auto target = a.new_label();
@@ -1235,16 +1258,25 @@ namespace bjit::translate
             /// @param op Arithmetic operation.
             /// @param dst Register result or first comparison operand.
             /// @param src Second operand, unused for unary operations.
-            void WordArithmetic(ZydisMnemonic op, const ZydisDecodedOperand& dst, const ZydisDecodedOperand& src)
+            /// @param resume Finish a taken comparison using the original W8/W9
+            /// loads and W28/NZCV. No operand may be read from memory twice.
+            void WordArithmetic(ZydisMnemonic op, const ZydisDecodedOperand& dst, const ZydisDecodedOperand& src, bool resume = false)
             {
+                const auto input = [&](const ZydisDecodedOperand& arg, Gp scratch)
+                {
+                    if (!resume)
+                        return Read(arg, scratch);
+                    return arg.type == ZYDIS_OPERAND_TYPE_REGISTER ? Register(arg.reg.value) : scratch;
+                };
+                const unsigned live = resume ? ArithmeticFlags : flagsLive;
                 const bool unary = op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC;
                 const bool negate = op == ZYDIS_MNEMONIC_NEG;
                 const bool subtract = op != ZYDIS_MNEMONIC_ADD && op != ZYDIS_MNEMONIC_INC;
                 const Gp result = op == ZYDIS_MNEMONIC_CMP ? FlagResult : Register(dst.reg.value);
-                const Gp left = negate ? wzr : Read(dst, w8);
-                const bool auxiliary = flagsLive & ZYDIS_CPUFLAG_AF;
-                const bool carry = !unary && (flagsLive & ZYDIS_CPUFLAG_CF);
-                const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
+                const Gp left = negate ? wzr : input(dst, w8);
+                const bool auxiliary = live & ZYDIS_CPUFLAG_AF;
+                const bool carry = !unary && (live & ZYDIS_CPUFLAG_CF);
+                const bool overflow = live & ZYDIS_CPUFLAG_OF;
                 const bool update = carry || overflow || loopCondition || selection;
                 const std::uint32_t constant = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) : 1;
                 // Adding the negated immediate produces the same result, NZV
@@ -1264,6 +1296,8 @@ namespace bjit::translate
                         else
                             a.mov(w11, left);
                     }
+                    if (resume)
+                        return;
                     if (subtract != reverse)
                     {
                         if (update)
@@ -1281,7 +1315,7 @@ namespace bjit::translate
                 else if (negate)
                     emit(result);
                 else
-                    emit(Read(src, w9));
+                    emit(input(src, w9));
                 if (carry)
                 {
                     a.cset(w12, subtract ? CondCode::kCC : CondCode::kCS);
@@ -1300,7 +1334,10 @@ namespace bjit::translate
                     a.lsr(w11, w11, 4);
                     a.bfi(Flags, w11, 4, 1);
                 }
-                ResultFlags(result, 32);
+                if (resume)
+                    StoreResult(result, 32, true);
+                else
+                    ResultFlags(result, 32);
             }
 
             /// SBB of a register with itself produces either zero or all ones.
@@ -2522,16 +2559,26 @@ namespace bjit::translate
                         after[i].Branch = FloatCondition(instruction.mnemonic);
                     else if (const auto source = aarch64::IntegerComparison(block.first(i + 1)))
                     {
-                        after[i].Branch = instruction.mnemonic == ZYDIS_MNEMONIC_JZ ? CondCode::kEQ : CondCode::kNE;
-                        auto& test = after[*source];
-                        test.SaveResult = SaveComparison(block.subspan(*source, i - *source));
-                        // A ruled tail can contain arbitrary amounts of code,
-                        // beyond the short displacement of a bit branch.
-                        const auto& producer = block[*source];
-                        const auto& mask = producer.Operands[1];
-                        if (!test.SaveResult && !ruledTail && producer.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && mask.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
-                            std::has_single_bit(std::uint32_t(mask.imm.value.u) & (0xffffffffu >> (32 - producer.Operands[0].size))))
-                            test.BitBranch = after[i].BitBranch = true;
+                        if (op == ZYDIS_MNEMONIC_CMP && instruction.mnemonic != ZYDIS_MNEMONIC_JZ)
+                        {
+                            const auto condition = SubtractCondition(instruction.opcode);
+                            after[i - 1].Select = condition;
+                            after[i].Select = condition;
+                            after[i].Branch = condition;
+                        }
+                        else
+                        {
+                            after[i].Branch = instruction.mnemonic == ZYDIS_MNEMONIC_JZ ? CondCode::kEQ : CondCode::kNE;
+                            auto& test = after[*source];
+                            test.SaveResult = SaveComparison(block.subspan(*source, i - *source));
+                            // A ruled tail can contain arbitrary amounts of code,
+                            // beyond the short displacement of a bit branch.
+                            const auto& producer = block[*source];
+                            const auto& mask = producer.Operands[1];
+                            if (!test.SaveResult && !ruledTail && producer.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && mask.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                                std::has_single_bit(std::uint32_t(mask.imm.value.u) & (0xffffffffu >> (32 - producer.Operands[0].size))))
+                                test.BitBranch = after[i].BitBranch = true;
+                        }
                     }
                 }
                 if (debug || ins.Ruled || EndsBlock(instruction))

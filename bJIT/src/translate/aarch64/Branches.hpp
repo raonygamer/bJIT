@@ -12,7 +12,16 @@ namespace bjit::translate::aarch64
     /// @return The integer comparison whose result the jump can consume.
     inline std::optional<std::size_t> IntegerComparison(std::span<const DecodedInstruction> prefix)
     {
-        const auto jump = prefix.back().Instruction.mnemonic;
+        const auto& instruction = prefix.back().Instruction;
+        const auto jump = instruction.mnemonic;
+        // Only an adjacent CMP can keep both inputs and NZCV until
+        // the exit. Parity has no corresponding AArch64 condition.
+        if (prefix.size() > 1 && instruction.opcode >= 0x70 && instruction.opcode <= 0x8F && jump != ZYDIS_MNEMONIC_JP && jump != ZYDIS_MNEMONIC_JNP)
+        {
+            const auto& prev = prefix[prefix.size() - 2];
+            if (prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && prev.Operands[0].size == 32 && !prev.IsBarrier() && !prev.Ruled)
+                return prefix.size() - 2;
+        }
         if (jump != ZYDIS_MNEMONIC_JZ && jump != ZYDIS_MNEMONIC_JNZ)
             return std::nullopt;
         for (auto i = prefix.size() - 1; i-- > 0;)

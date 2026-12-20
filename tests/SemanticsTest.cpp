@@ -586,6 +586,33 @@ namespace bjit::tests
             Expect("fallthrough", { 0, 0, 0, 0 }, 2, guard, { { 0, 1, 1, 0 }, 0, AllFlags, 2 });
         });
 
+        const TestCase RangeBranches("Ordered guards retain the comparison flags on each exit", []
+        {
+            const auto guards = [](A& a)
+            {
+                const auto done = a.new_label();
+                a.cmp(x86::eax, x86::dword_ptr(Buffer));
+                a.jb(done);
+                a.cmp(x86::dword_ptr(Buffer), x86::ebx);
+                a.jg(done);
+                a.cmp(x86::ecx, -17);
+                a.jl(done);
+                a.cmp(x86::edx, 0x10001);
+                a.jne(done);
+                a.add(x86::eax, 1);
+                a.bind(done);
+            };
+            const Registers below{ 0, 0, 0, 0 };
+            const Registers above{ 0x80000000, 0xffffffff, 0, 0 };
+            const Registers negative{ 0, 0, 0x80000000, 0 };
+            const Registers unequal{ 0, 0, 0, 0x10000 };
+            Expect("unsigned memory limit", below, 1, guards, { below, 0x95, AllFlags, 1 });
+            Expect("signed overflow", above, 0x7fffffff, guards, { above, 0x885, AllFlags, 0x7fffffff });
+            Expect("negative limit", negative, 0, guards, { negative, 0x95, AllFlags });
+            Expect("large immediate", unequal, 0, guards, { unequal, 0x95, AllFlags });
+            Expect("in range", { 0, 0, 0, 0x10001 }, 0, guards, { { 1, 0, 0, 0x10001 }, 0, AllFlags });
+        });
+
         const TestCase ComparisonLoops("Linked signed and unsigned loops preserve comparison flags on exit", []
         {
             Expect("signed loop", { 0xffffffc0, 0, 0, 0 }, 0, [](x86::Assembler& a)
