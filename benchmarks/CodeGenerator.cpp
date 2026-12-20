@@ -1278,6 +1278,40 @@ namespace bjit::benchmarks
                 a.bind(outside);
             }) });
         };
+        const auto statusBranch = [&](guest::Address& address, bool parity)
+        {
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                const auto skip = a.new_label();
+                a.mov(x86::edx, x86::ecx);
+                a.and_(x86::edx, 7);
+                a.push(x86::edx);
+                a.fild(x86::dword_ptr(x86::esp));
+                a.pop(x86::edx);
+                if (parity)
+                {
+                    a.fldz();
+                    a.fucompp();
+                    a.fnstsw(x86::ax);
+                    a.test(x86::ah, 0x05);
+                    a.jnp(skip);
+                }
+                else
+                {
+                    a.push(0);
+                    a.fcomp(x86::dword_ptr(x86::esp));
+                    a.fnstsw(x86::ax);
+                    a.test(x86::ah, 0x41);
+                    a.jz(skip);
+                }
+                a.add(x86::ebx, x86::ecx);
+                a.bind(skip);
+                if (!parity)
+                    a.pop(x86::edx);
+            }) });
+        };
+        statusBranch(program.StatusZero, false);
+        statusBranch(program.StatusParity, true);
         const auto popBranch = [&](guest::Address& address, bool parity)
         {
             named.push_back({ &address, generator.Kernel([&]

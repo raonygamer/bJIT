@@ -92,6 +92,8 @@ namespace bjit::benchmarks
         guest::Address StackBroadcast = 0;   ///< Scalar stack temporary reloaded through a pointer.
         guest::Address LoadBroadcast = 0;    ///< Scalar argument replicated to four lanes.
         guest::Address LengthSquared = 0;    ///< Three squares summed with SSE1 shuffles.
+        guest::Address StatusZero = 0;       ///< Test C0 and C3 after an x87 comparison.
+        guest::Address StatusParity = 0;     ///< Use an x87 comparison mask for a parity branch.
         guest::Address PopParity = 0;        ///< LAHF after a floating compare and pop.
         guest::Address PopBranch = 0;        ///< Branch on a floating comparison across FSTP.
         guest::Address FloatParity = 0;      ///< Floating equality through LAHF and TEST AH.

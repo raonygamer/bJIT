@@ -132,19 +132,22 @@ namespace bjit::translate
         /// Encodes FCMP's less, equal and unordered cases as CF, ZF and PF.
         /// @param a Destination assembler.
         /// @param status True for C0/C3/C2 instead of EFLAGS.
-        void CompareFlags(Assembler& a, bool status)
+        /// @param testStatus Use the flag registers for C0 and C2 when TEST AH follows FNSTSW.
+        void CompareFlags(Assembler& a, bool status, bool testStatus = false)
         {
             // FCMP sets N for less and V for unordered, never both. The
             // signed LT condition therefore gives the guest carry directly.
-            a.cset(w9, CondCode::kLT);
+            const auto c0 = testStatus ? Auxiliary : w9;
+            a.cset(c0, CondCode::kLT);
             if (status)
             {
-                a.cset(w8, CondCode::kVS);
+                const auto c2 = testStatus ? CV : w8;
+                a.cset(c2, CondCode::kVS);
                 // C3 is set for equal or unordered. CSET leaves bit one
                 // clear, so inserting C0 also clears C1.
-                a.csinc(w10, w8, wzr, CondCode::kNE);
-                a.bfi(Status, w9, 8, 2);
-                a.bfi(Status, w8, 10, 1);
+                a.csinc(w10, c2, wzr, CondCode::kNE);
+                a.bfi(Status, c0, 8, 2);
+                a.bfi(Status, c2, 10, 1);
                 a.bfi(Status, w10, 14, 1);
             }
             else
@@ -204,6 +207,7 @@ namespace bjit::translate
             std::optional<CondCode> Select;         ///< Subtraction feeding a conditional operation.
             std::optional<LoopBranch> Loop;         ///< Condition on the block's own back edge.
             std::optional<std::uint8_t> CopySource; ///< Register feeding a folded MOV and operation.
+            bool TestStatus : 1;                    ///< Forward C0, C2 and C3 to TEST AH.
             bool FloatAH : 1;                       ///< Direct LAHF from FCMP.
             bool SignedTest : 1;                    ///< Signed condition on a full-width TEST result.
             bool BitBranch : 1;                     ///< A single tested bit feeds TBZ or TBNZ.
@@ -478,6 +482,7 @@ namespace bjit::translate
                 nativeBranch = live.Native;
                 copySource = live.CopySource;
                 floatAH = live.FloatAH;
+                testStatus = live.TestStatus;
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
@@ -613,6 +618,7 @@ namespace bjit::translate
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<LoopBranch> loopBranch;        ///< Native back edge.
             std::optional<std::uint8_t> copySource;      ///< Original source of a register copy.
+            bool testStatus = false;                     ///< An x87 status test consumes the comparison bits directly.
             bool floatAH = false;                        ///< FCMP provides the value of AH.
             bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
@@ -1762,6 +1768,24 @@ namespace bjit::translate
                     comparisonWidth = bits;
                     testedBit = std::countr_zero(logicalMask) + (mem ? 0 : ShiftOf(dst.reg.value));
                     bitResult = logicalMask == (1u << (bits - 1)) ? 0u - logicalMask : logicalMask;
+                    return;
+                }
+                if (testStatus)
+                {
+                    // C0 and C2 are zero or one, so the AF, CF and OF bits
+                    // are already clear. FNSTSW AX preserves C3 in W10.
+                    if (logicalMask == 1)
+                        a.mov(FlagResult, Auxiliary);
+                    else if (logicalMask == 0x05)
+                        a.orr(FlagResult, Auxiliary, CV, lsl(2));
+                    else if (logicalMask == 0x41)
+                        a.orr(FlagResult, Auxiliary, w10, lsl(6));
+                    else
+                    {
+                        a.lsl(FlagResult, CV, 2);
+                        a.orr(FlagResult, FlagResult, w10, lsl(6));
+                    }
+                    ResultFlags(FlagResult, 32);
                     return;
                 }
                 if (op == ZYDIS_MNEMONIC_TEST && bits < 32 && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
@@ -3422,10 +3446,10 @@ namespace bjit::translate
                     op == ZYDIS_MNEMONIC_FCOMIP || op == ZYDIS_MNEMONIC_FUCOMI || op == ZYDIS_MNEMONIC_FUCOMIP);
         }
 
-        /// @param block Instructions through JP or JNP after TEST AH.
+        /// @param block Instructions through a parity or zero branch after TEST AH.
         /// @return Equivalent FCMP condition when the status transfer and
         /// the non-destructive test leave NZCV available.
-        std::optional<CondCode> FloatParity(std::span<const DecodedInstruction> block)
+        std::optional<CondCode> FloatTestCondition(std::span<const DecodedInstruction> block)
         {
             if (block.size() < 4)
                 return std::nullopt;
@@ -3457,10 +3481,22 @@ namespace bjit::translate
             else if (status.Instruction.mnemonic != ZYDIS_MNEMONIC_LAHF || !ScalarCompare(block.first(block.size() - 3)))
                 return std::nullopt;
 
+            const auto jump = block.back().Instruction.mnemonic;
+            const auto mask = test.Operands[1].imm.value.u;
+            if (jump == ZYDIS_MNEMONIC_JZ || jump == ZYDIS_MNEMONIC_JNZ)
+            {
+                // C0 alone means less or unordered. Including C3 admits
+                // equality too. Both conditions survive the status read.
+                if (mask != 1 && mask != 0x41)
+                    return std::nullopt;
+                const auto nonzero = mask == 1 ? CondCode::kLT : CondCode::kLE;
+                return jump == ZYDIS_MNEMONIC_JNZ ? nonzero : arm::negate_cond(nonzero);
+            }
+
             // CF/PF/ZF (or C0/C2/C3) are all set for unordered. Testing
             // two of them gives odd parity only for an ordered outcome.
             CondCode odd;
-            switch (test.Operands[1].imm.value.u)
+            switch (mask)
             {
             case 0x44:
                 odd = CondCode::kEQ;
@@ -3474,7 +3510,7 @@ namespace bjit::translate
             default:
                 return std::nullopt;
             }
-            return block.back().Instruction.mnemonic == ZYDIS_MNEMONIC_JNP ? odd : arm::negate_cond(odd);
+            return jump == ZYDIS_MNEMONIC_JNP ? odd : arm::negate_cond(odd);
         }
 
         /// @param block Unmodified guest instruction boundaries.
@@ -3536,8 +3572,12 @@ namespace bjit::translate
                         after[i].FloatAH = true;
                     if (category == ZYDIS_CATEGORY_COND_BR && ScalarCompare(block.first(i)))
                         after[i].Native = FloatCondition(instruction.mnemonic);
-                    else if (instruction.mnemonic == ZYDIS_MNEMONIC_JP || instruction.mnemonic == ZYDIS_MNEMONIC_JNP)
-                        after[i].Native = FloatParity(block.first(i + 1));
+                    else if (i >= 3 && (instruction.mnemonic == ZYDIS_MNEMONIC_JP || instruction.mnemonic == ZYDIS_MNEMONIC_JNP || instruction.mnemonic == ZYDIS_MNEMONIC_JZ || instruction.mnemonic == ZYDIS_MNEMONIC_JNZ))
+                    {
+                        after[i].Native = FloatTestCondition(block.first(i + 1));
+                        if (after[i].Native && block[i - 2].Instruction.mnemonic == ZYDIS_MNEMONIC_FNSTSW)
+                            after[i - 3].TestStatus = after[i - 1].TestStatus = true;
+                    }
                 }
                 unsigned preserved = 0;
                 // A following overwrite makes EFLAGS dead only along the
@@ -5274,7 +5314,7 @@ namespace bjit::translate
                 a.fcmp(top, ReadFP(input, op == ZYDIS_MNEMONIC_FICOM || op == ZYDIS_MNEMONIC_FICOMP));
             }
             if (!integerFlags || flagsLive)
-                CompareFlags(a, !integerFlags);
+                CompareFlags(a, !integerFlags, testStatus);
             if (twice)
             {
                 Release();

@@ -433,6 +433,8 @@ namespace bjit::benchmarks
                 const auto x = ecx & 1023;
                 ebx += x * x + 2 * (x + 1) * (x + 1);
             }) },
+                { "status zero", &Program::StatusZero, n(50e6), EqualZero },
+                { "status parity", &Program::StatusParity, n(50e6), EqualZero },
                 { "pop parity", &Program::PopParity, n(50e6), EqualZero },
                 { "pop branch", &Program::PopBranch, n(50e6), EqualZero },
                 { "float parity", &Program::FloatParity, n(50e6), EqualZero },

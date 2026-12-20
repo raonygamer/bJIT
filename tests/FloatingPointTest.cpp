@@ -676,6 +676,38 @@ namespace bjit::tests
             }
         });
 
+        const TestCase StatusZero("Zero branches on the x87 status retain the tested byte flags", []
+        {
+            for (const auto mask : { 1u, 0x41u })
+            {
+                std::vector<std::uint32_t> expected;
+                for (const auto bits : { 1u, 0x40u, 0u, 0x45u })
+                {
+                    const auto value = bits & mask;
+                    expected.push_back(!value);
+                    expected.push_back(value == 0x41 ? 4 : value ? 0
+                                                                 : 0x44);
+                }
+                Expect("test status", { Bits(-1.f), Bits(0.f), Bits(1.f), Bits(NaN) }, [=](A& a)
+                {
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        const auto taken = a.new_label();
+                        a.mov(x86::edx, 1);
+                        a.fld(In(i));
+                        a.fcomp(In(1));
+                        a.fnstsw(x86::ax);
+                        a.test(x86::ah, mask);
+                        a.jz(taken);
+                        a.mov(x86::edx, 0);
+                        a.bind(taken);
+                        a.mov(Out(2 * i), x86::edx);
+                        StoreFlags(a, 2 * i + 1);
+                    }
+                }, expected);
+            }
+        });
+
         const TestCase CompareBranches("Floating branches preserve flags on shared exits and live fallthroughs", []
         {
             Expect("floating branch after a discarded register", { Bits(-1.f), Bits(0.f), Bits(1.f), Bits(NaN) }, [](A& a)
