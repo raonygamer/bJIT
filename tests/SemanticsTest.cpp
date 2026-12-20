@@ -802,6 +802,23 @@ namespace bjit::tests
                 a.cmp(x86::eax, x86::edx);
                 a.jb(loop);
             }, { { 0x80000011, 11, 0, 0x80000010 }, 0, AllFlags });
+            Expect("word limit in memory", { 0x7fff7ff0, 0, 0, 0 }, 0x7fff, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.add(x86::ebx, 1);
+                a.inc(x86::eax);
+                a.cmp(x86::ax, x86::word_ptr(Buffer));
+                a.jl(loop);
+            }, { { 0x7fff7fff, 15, 0, 0 }, 0x44, AllFlags, 0x7fff });
+            Expect("overshoot memory limit", { 0, 0, 0, 0 }, 32, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.add(x86::eax, 3);
+                a.cmp(x86::dword_ptr(Buffer), x86::eax);
+                a.ja(loop);
+            }, { { 33, 0, 0, 0 }, 0x95, AllFlags, 32 });
             Expect("negative immediate loop", { 0xffffff00, 0, 0, 0 }, 0, [](x86::Assembler& a)
             {
                 const auto loop = a.new_label();

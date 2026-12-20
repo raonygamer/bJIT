@@ -115,6 +115,13 @@ namespace bjit::benchmarks
                 ebx += ecx;
         });
 
+        /// @param iterations Number of times the count-up loop runs.
+        /// @return The sum of the integers from zero through 31 per iteration.
+        std::uint32_t CountSum(std::uint32_t iterations)
+        {
+            return iterations * (31u * 32 / 2);
+        }
+
         /// Lists the micro kernels in the order they run.
         ///
         /// @param scale What each kernel's iterations are multiplied by, with at least one
@@ -208,10 +215,8 @@ namespace bjit::benchmarks
                 if (value && value < 32 && value != 15)
                     ebx += value + 1;
             }) },
-                { "count up 32", &Program::CountUp, n(5e6), [](std::uint32_t iterations)
-            {
-                return iterations * (31u * 32 / 2);
-            } },
+                { "count up 32", &Program::CountUp, n(5e6), CountSum },
+                { "count up memory", &Program::MemoryLimit, n(5e6), CountSum },
                 { "byte scan 32", &Program::ByteScan, n(5e6), [](std::uint32_t iterations)
             {
                 return iterations * 33;

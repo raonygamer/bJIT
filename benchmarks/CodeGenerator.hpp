@@ -39,6 +39,7 @@ namespace bjit::benchmarks
         guest::Address Positive = 0;         ///< Signed and carry-free TEST guards.
         guest::Address RangeGuards = 0;      ///< Signed and unsigned bounds checks.
         guest::Address Scheduled = 0;        ///< Guards with register moves before the branch.
+        guest::Address MemoryLimit = 0;      ///< Count against a word limit in memory.
         guest::Address CountUp = 0;          ///< A signed compare and branch over 32 additions.
         guest::Address ByteScan = 0;         ///< Read bytes through a zero terminator.
         guest::Address Select = 0;           ///< Clamp against a stack limit and count values below it.

@@ -364,7 +364,7 @@ namespace bjit::translate
                 {
                     a.bind(exit.Slot);
                     const auto& operands = decoded[exit.Source].Operands;
-                    WordArithmetic(ZYDIS_MNEMONIC_CMP, operands[0], operands[1], true);
+                    WordArithmetic(ZYDIS_MNEMONIC_CMP, operands[0], operands[1], ComparisonState::Flags);
                     Direct(exit.Address, false);
                 }
                 for (const auto& exit : floatExits)
@@ -1250,7 +1250,7 @@ namespace bjit::translate
                         StoreResult(value, operands[0].size, true);
                     }
                     else
-                        WordArithmetic(operation, operands[0], operands[1]);
+                        WordArithmetic(operation, operands[0], operands[1], operation == ZYDIS_MNEMONIC_CMP ? ComparisonState::Inputs : ComparisonState::Fresh);
                     const auto done = a.new_label();
                     a.b(arm::negate_cond(*loopCondition), done);
                     a.br(x16);
@@ -1351,15 +1351,24 @@ namespace bjit::translate
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
             }
 
+            /// What remains available when a comparison reaches an exit.
+            enum class ComparisonState
+            {
+                Fresh,  ///< Read both operands.
+                Inputs, ///< CCMP replaced NZCV but the loaded operands survive.
+                Flags   ///< The forward exit still has both W28 and NZCV.
+            };
+
             /// Performs full-width arithmetic directly in the destination. No part of
             /// NZCV crosses an observer. A linked loop consumes NZCV directly.
             /// @param op Arithmetic operation.
             /// @param dst Register result or first comparison operand.
             /// @param src Second operand, unused for unary operations.
-            /// @param resume Finish a taken comparison using the original W8/W9
-            /// loads and W28/NZCV. No operand may be read from memory twice.
-            void WordArithmetic(ZydisMnemonic op, const ZydisDecodedOperand& dst, const ZydisDecodedOperand& src, bool resume = false)
+            /// @param state Use the original W8/W9 loads on either exit path,
+            /// even if the memory operand has since changed.
+            void WordArithmetic(ZydisMnemonic op, const ZydisDecodedOperand& dst, const ZydisDecodedOperand& src, ComparisonState state = ComparisonState::Fresh)
             {
+                const bool resume = state != ComparisonState::Fresh;
                 // Left-align narrow comparisons so SUBS produces the guest
                 // sign, overflow, carry and zero for the actual operand width.
                 const unsigned shift = 32 - dst.size;
@@ -1406,7 +1415,7 @@ namespace bjit::translate
                         else
                             a.mov(w11, left);
                     }
-                    if (resume)
+                    if (state == ComparisonState::Flags)
                         return;
                     if (subtract != reverse)
                     {
@@ -2700,9 +2709,17 @@ namespace bjit::translate
             const auto& first = comparison.Operands[0];
             if (jump.Instruction.meta.category != ZYDIS_CATEGORY_COND_BR || jump.IsBarrier() || jump.Ruled ||
                 jump.GetNextAddress() + std::uint32_t(jump.Operands[0].imm.value.s) != block.front().Address ||
-                comparison.IsBarrier() || comparison.Ruled || first.type != ZYDIS_OPERAND_TYPE_REGISTER)
+                comparison.IsBarrier() || comparison.Ruled)
                 return std::nullopt;
 
+            if (comparison.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && !(live & ArithmeticFlags))
+            {
+                const auto opcode = jump.Instruction.opcode;
+                if (opcode >= 0x70 && opcode <= 0x8F)
+                    return SubtractCondition(opcode);
+            }
+            if (first.type != ZYDIS_OPERAND_TYPE_REGISTER)
+                return std::nullopt;
             const auto& second = comparison.Operands[1];
             if (comparison.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && !(live & ArithmeticFlags) &&
                 second.type == ZYDIS_OPERAND_TYPE_REGISTER && first.reg.value == second.reg.value && jump.Instruction.mnemonic == ZYDIS_MNEMONIC_JNZ)
@@ -2712,15 +2729,7 @@ namespace bjit::translate
             if (comparison.Instruction.mnemonic == ZYDIS_MNEMONIC_DEC && jump.Instruction.mnemonic == ZYDIS_MNEMONIC_JNZ && !(live & (ArithmeticFlags & ~ZYDIS_CPUFLAG_CF)))
                 return CondCode::kNE;
 
-            // A memory operand could change between the compare and a miss.
-            const auto type = second.type;
-            if (comparison.Instruction.mnemonic != ZYDIS_MNEMONIC_CMP || (live & ArithmeticFlags) ||
-                (type != ZYDIS_OPERAND_TYPE_REGISTER && type != ZYDIS_OPERAND_TYPE_IMMEDIATE))
-                return std::nullopt;
-            const auto opcode = jump.Instruction.opcode;
-            if (opcode < 0x70 || opcode > 0x8F)
-                return std::nullopt;
-            return SubtractCondition(opcode);
+            return std::nullopt;
         }
 
         /// @param move Candidate register copy or constant one.
