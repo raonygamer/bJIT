@@ -182,15 +182,15 @@ namespace bjit::translate
         /// How a guest instruction makes its flags available.
         struct FlagPlan
         {
-            std::optional<CondCode> Select; ///< Subtraction feeding a conditional operation.
-            std::optional<CondCode> Loop;   ///< Condition on the block's own back edge.
-            bool ShiftOne;                  ///< MOV of one folded into the following register shift.
-            bool SignedTest;                ///< Signed condition on a full-width TEST result.
-            bool BitBranch;                 ///< A single tested bit feeds TBZ or TBNZ.
-            bool SaveResult;                ///< Keep a comparison across intervening instructions.
-            unsigned Live;                  ///< Output flags needed in guest registers.
-            std::optional<CondCode> Native; ///< NZCV is still valid after packing live guest flags.
-            std::optional<CondCode> Branch; ///< A jump using the preceding comparison directly.
+            std::optional<CondCode> Select;          ///< Subtraction feeding a conditional operation.
+            std::optional<CondCode> Loop;            ///< Condition on the block's own back edge.
+            std::optional<std::uint8_t> ShiftSource; ///< Register feeding a folded MOV and shift.
+            bool SignedTest;                         ///< Signed condition on a full-width TEST result.
+            bool BitBranch;                          ///< A single tested bit feeds TBZ or TBNZ.
+            bool SaveResult;                         ///< Keep a comparison across intervening instructions.
+            unsigned Live;                           ///< Output flags needed in guest registers.
+            std::optional<CondCode> Native;          ///< NZCV is still valid after packing live guest flags.
+            std::optional<CondCode> Branch;          ///< A jump using the preceding comparison directly.
         };
 
         /// A direct A64 lowering. W0-W7 and Q0-Q7 stay resident across blocks.
@@ -431,7 +431,7 @@ namespace bjit::translate
                 flagsLive = live.Live;
                 directBranch = live.Branch;
                 nativeBranch = live.Native;
-                shiftOne = live.ShiftOne;
+                shiftSource = live.ShiftSource;
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
@@ -564,7 +564,7 @@ namespace bjit::translate
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<CondCode> loopCondition;       ///< Native back edge.
-            bool shiftOne = false;                       ///< Use W23 for a shifted one.
+            std::optional<std::uint8_t> shiftSource;     ///< Original source of a shifted copy.
             bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
             unsigned testedBit = 0;                      ///< Bit in the containing register.
@@ -1743,31 +1743,36 @@ namespace bjit::translate
                     return;
                 const bool rotate = op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_ROR;
                 const bool left = op == ZYDIS_MNEMONIC_SHL || op == ZYDIS_MNEMONIC_ROL;
+                const auto input = shiftSource ? w(*shiftSource) : value;
                 const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
                 if ((flagsLive & ZYDIS_CPUFLAG_CF) || (overflow && left))
-                    a.bfxil(Flags, value, left ? 32 - count : count - 1, 1);
+                    a.bfxil(Flags, input, left ? 32 - count : count - 1, 1);
                 if (overflow && !left && !rotate)
-                    a.mov(w11, value);
+                {
+                    // SAR retains the sign. SHR clears it.
+                    if (op == ZYDIS_MNEMONIC_SAR)
+                        a.bfc(Flags, 11, 1);
+                    else
+                    {
+                        a.lsr(w12, input, 31);
+                        a.bfi(Flags, w12, 11, 1);
+                    }
+                }
                 if (rotate)
-                    a.ror(value, value, left ? 32 - count : count);
+                    a.ror(value, input, left ? 32 - count : count);
                 else if (left)
-                    a.lsl(value, value, count);
+                    a.lsl(value, input, count);
                 else if (op == ZYDIS_MNEMONIC_SAR)
-                    a.asr(value, value, count);
+                    a.asr(value, input, count);
                 else
-                    a.lsr(value, value, count);
-                if (overflow)
+                    a.lsr(value, input, count);
+                if (overflow && (left || rotate))
                 {
                     if (left)
                         a.eor(w12, Flags, value, lsr(31));
-                    else if (rotate)
-                    {
-                        a.eor(w12, value, value, lsl(1));
-                        a.lsr(w12, w12, 31);
-                    }
                     else
                     {
-                        a.eor(w12, w11, value);
+                        a.eor(w12, value, value, lsl(1));
                         a.lsr(w12, w12, 31);
                     }
                     a.bfi(Flags, w12, 11, 1);
@@ -1797,18 +1802,19 @@ namespace bjit::translate
                     // count already preserves the destination and all flags.
                     if (!flagsLive)
                     {
+                        const auto input = shiftSource ? w(*shiftSource) : reg;
                         if (rotate)
                         {
                             if (left)
                                 a.neg(w9, w1);
-                            a.ror(reg, reg, left ? w9 : w1);
+                            a.ror(reg, input, left ? w9 : w1);
                         }
                         else if (left)
-                            a.lsl(reg, shiftOne ? Written : reg, w1);
+                            a.lsl(reg, input, w1);
                         else if (op == ZYDIS_MNEMONIC_SAR)
-                            a.asr(reg, reg, w1);
+                            a.asr(reg, input, w1);
                         else
-                            a.lsr(reg, reg, w1);
+                            a.lsr(reg, input, w1);
                         return;
                     }
                     if (op == ZYDIS_MNEMONIC_SHL)
@@ -2396,7 +2402,7 @@ namespace bjit::translate
             case ZYDIS_MNEMONIC_MOV:
             case ZYDIS_MNEMONIC_MOVNTI:
             case ZYDIS_MNEMONIC_MOVZX:
-                if (shiftOne)
+                if (shiftSource)
                     return;
                 if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size == 32)
                 {
@@ -2687,6 +2693,30 @@ namespace bjit::translate
             return SubtractCondition(opcode);
         }
 
+        /// @param move Candidate register copy or constant one.
+        /// @param shift Instruction consuming the copy.
+        /// @param live Required flags after the shift.
+        /// @return A source register for a single three-operand shift.
+        std::optional<std::uint8_t> ShiftInput(const DecodedInstruction& move, const DecodedInstruction& shift, unsigned live)
+        {
+            const auto& dst = shift.Operands[0];
+            const auto& count = shift.Operands[1];
+            const auto op = shift.Instruction.mnemonic;
+            if (move.IsBarrier() || move.Ruled || move.Instruction.mnemonic != ZYDIS_MNEMONIC_MOV ||
+                dst.type != ZYDIS_OPERAND_TYPE_REGISTER || dst.size != 32 || move.Operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+                move.Operands[0].reg.value != dst.reg.value || (op != ZYDIS_MNEMONIC_SHL && op != ZYDIS_MNEMONIC_SHR && op != ZYDIS_MNEMONIC_SAR && op != ZYDIS_MNEMONIC_ROL && op != ZYDIS_MNEMONIC_ROR))
+                return std::nullopt;
+            if (count.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? !(count.imm.value.u & 31) : (live || dst.reg.value == ZYDIS_REGISTER_ECX))
+                return std::nullopt;
+
+            const auto& src = move.Operands[1];
+            if (src.type == ZYDIS_OPERAND_TYPE_REGISTER)
+                return Register(src.reg.value).id();
+            if (src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && src.imm.value.u == 1)
+                return Written.id();
+            return std::nullopt;
+        }
+
         /// @param block Unmodified guest instruction boundaries.
         /// @param options Includes observer boundaries and the T2 switch.
         /// @return Output flags needed before the next unconditional overwrite.
@@ -2732,16 +2762,8 @@ namespace bjit::translate
                         after[i - 1].Select = CondCode::kCC;
                     }
                 }
-                if (!live && options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && instruction.mnemonic == ZYDIS_MNEMONIC_SHL &&
-                    ins.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && ins.Operands[0].size == 32 && ins.Operands[0].reg.value != ZYDIS_REGISTER_ECX &&
-                    ins.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER)
-                {
-                    const auto& prev = block[i - 1];
-                    if (!prev.IsBarrier() && !prev.Ruled && prev.Instruction.mnemonic == ZYDIS_MNEMONIC_MOV &&
-                        prev.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && prev.Operands[0].reg.value == ins.Operands[0].reg.value &&
-                        prev.Operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && prev.Operands[1].imm.value.u == 1)
-                        after[i - 1].ShiftOne = after[i].ShiftOne = true;
-                }
+                if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && (category == ZYDIS_CATEGORY_SHIFT || category == ZYDIS_CATEGORY_ROTATE))
+                    after[i - 1].ShiftSource = after[i].ShiftSource = ShiftInput(block[i - 1], ins, live);
                 // A following overwrite makes EFLAGS dead only along the
                 // fallthrough. Consume the result directly at the branch.
                 if (i && !debug && !ins.Ruled && !ins.IsBarrier() && category == ZYDIS_CATEGORY_COND_BR)

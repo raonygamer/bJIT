@@ -350,6 +350,24 @@ namespace bjit::tests
                 a.shl(x86::ecx, x86::cl);
                 a.test(x86::ecx, x86::ecx);
             }, { { 0, 0, 2, 1 }, 0, AllFlags });
+            Expect("copy and logical shift", { 0x80000001, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::ebx, x86::eax);
+                a.shr(x86::ebx, 1);
+            }, { { 0x80000001, 0x40000000, 0, 0 }, 0x805, ShiftFlags | 0x800 });
+            Expect("copy and arithmetic shift", { 0x80000001, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::ebx, x86::eax);
+                a.sar(x86::ebx, 1);
+            }, { { 0x80000001, 0xc0000000, 0, 0 }, 0x85, ShiftFlags | 0x800 });
+            Expect("copy before zero shift or aliased count", { 35, 0, 1, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::ebx, x86::eax);
+                a.shr(x86::ebx, 32);
+                a.mov(x86::ecx, x86::eax);
+                a.shl(x86::ecx, x86::cl);
+                a.test(x86::eax, x86::eax);
+            }, { { 35, 35, 280, 0 }, 0, AllFlags });
             Expect("sar ax, 3", { 0x8008, 0, 0, 0 }, 0, [](A& a)
             {
                 a.sar(x86::ax, 3);
