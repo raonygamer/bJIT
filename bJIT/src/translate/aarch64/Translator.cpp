@@ -3920,7 +3920,7 @@ namespace bjit::translate
 
         const auto& store = decoded[scalarStore - 1];
         const auto& dst = store.Operands[0].mem;
-        if (store.IsBarrier() || store.Ruled || store.Instruction.address_width != 32 || dst.index != ZYDIS_REGISTER_NONE || dst.segment == ZYDIS_REGISTER_FS)
+        if (store.Operands[0].size != load.size || store.IsBarrier() || store.Ruled || store.Instruction.address_width != 32 || dst.index != ZYDIS_REGISTER_NONE || dst.segment == ZYDIS_REGISTER_FS)
             return std::nullopt;
 
         // A pointer to the same stack slot can appear on either side of the
@@ -3934,8 +3934,14 @@ namespace bjit::translate
         };
         if (dst.base == ZYDIS_REGISTER_ESP && dst.segment == ZYDIS_REGISTER_SS)
         {
-            if (index == scalarStore && load.mem.base == ZYDIS_REGISTER_ESP && load.mem.segment == ZYDIS_REGISTER_SS && dst.disp.value == load.mem.disp.value)
-                return storedLane;
+            if (load.mem.base == ZYDIS_REGISTER_ESP && load.mem.segment == ZYDIS_REGISTER_SS && dst.disp.value == load.mem.disp.value)
+            {
+                // EMMS does not modify the MMX data registers. The return
+                // value is still in the stored lane after leaving MMX mode.
+                const auto& prev = decoded[index - 1];
+                if (index == scalarStore || (prev.Instruction.mnemonic == ZYDIS_MNEMONIC_EMMS && !prev.IsBarrier() && !prev.Ruled))
+                    return storedLane;
+            }
             // The compiler schedules the LEA immediately before or after the store.
             if (index >= 2 && alias(decoded[index == scalarStore ? index - 2 : index - 1], load.mem, dst))
                 return storedLane;
@@ -4124,16 +4130,17 @@ namespace bjit::translate
             Write(dst, w8);
             return true;
         case ZYDIS_MNEMONIC_MOVD:
-            if (out.id() == 28)
+            if (!load && !store)
             {
-                a.fmov(w8, in.s());
-                Write(dst, w8);
+                if (out.id() == 28)
+                    a.fmov(Register(dst.reg.value), in.s());
+                else
+                    a.fmov(out.s(), Register(src.reg.value));
+                return true;
             }
-            else
-            {
-                a.fmov(out.s(), Read(src, w8));
-            }
-            return true;
+            // Memory MOVD and MOVSS both transfer the low word and clear
+            // the remaining vector bits on load.
+            [[fallthrough]];
         case ZYDIS_MNEMONIC_MOVQ:
         case ZYDIS_MNEMONIC_MOVNTQ:
         case ZYDIS_MNEMONIC_MOVAPS:
@@ -4152,6 +4159,11 @@ namespace bjit::translate
                     storedLane = in.s();
                     if (StorePair())
                         return true;
+                }
+                else if (op == ZYDIS_MNEMONIC_MOVHPS || op == ZYDIS_MNEMONIC_MOVLPS)
+                {
+                    scalarStore = index + 1;
+                    storedLane = in.d(op == ZYDIS_MNEMONIC_MOVHPS);
                 }
                 const auto address = Access(dst, true);
                 if (op == ZYDIS_MNEMONIC_MOVHPS)
@@ -4189,13 +4201,20 @@ namespace bjit::translate
                         return true;
                     }
                 }
-                const auto address = Access(src);
                 if (op == ZYDIS_MNEMONIC_MOVLPS || op == ZYDIS_MNEMONIC_MOVHPS)
                 {
-                    a.ldr(x8, address);
-                    a.ins(out.d(op == ZYDIS_MNEMONIC_MOVHPS), x8);
+                    const auto lane = out.d(op == ZYDIS_MNEMONIC_MOVHPS);
+                    if (const auto saved = ForwardScalar(src))
+                        a.ins(lane, *saved);
+                    else
+                    {
+                        a.ldr(x8, Access(src));
+                        a.ins(lane, x8);
+                    }
+                    return true;
                 }
-                else if (src.size == 32)
+                const auto address = Access(src);
+                if (src.size == 32)
                 {
                     if (!address.has_index() && !address.offset() && BroadcastsScalar())
                     {

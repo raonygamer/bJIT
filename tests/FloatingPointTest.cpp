@@ -918,6 +918,29 @@ namespace bjit::tests
             }, { 0xfffe8103, 0x41322314, 0xffff8103, 0x41322314, 0x00007f00, 0x3f2e1d0c, 0x80ff4102, 0x2119120a, 0x00000117, 0x00000000, 0xffffffff, 0xffffffff, 0x01800201, 0x807fffff, 0x03042010, 0x01024030, 0xffffff00, 0xffff00ff, 0x7f7f7f80, 0x7f7f807f, 0x7fff7fff, 0x7fff8000, 0x03040102, 0x010280ff, 0x80000102, 0x01020304, 0x03048001, 0x01022010, 0x80ff8002, 0x00000000, 0x01020304 });
         });
 
+        const TestCase LaneTransfers("Partial vector memory transfers preserve the other lane or zero it for MOVD", []
+        {
+            Expect("lane transfers", { 1, 2, 3, 4, 5, 6, 7, 8 }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.movups(x86::xmm1, In(4, 16));
+                a.sub(x86::esp, 8);
+                a.movhps(x86::qword_ptr(x86::esp), x86::xmm0);
+                a.movlps(x86::xmm1, x86::qword_ptr(x86::esp));
+                a.movlps(x86::qword_ptr(x86::esp), x86::xmm0);
+                a.movhps(x86::xmm0, x86::qword_ptr(x86::esp));
+                a.movd(x86::mm0, x86::dword_ptr(x86::esp, 4));
+                a.movq(Out(8, 8), x86::mm0);
+                a.movd(x86::dword_ptr(x86::esp), x86::mm0);
+                a.emms();
+                a.mov(x86::eax, x86::dword_ptr(x86::esp));
+                a.mov(Out(10), x86::eax);
+                a.add(x86::esp, 8);
+                a.movups(Out(0, 16), x86::xmm1);
+                a.movups(Out(4, 16), x86::xmm0);
+            }, { 3, 4, 7, 8, 1, 2, 1, 2, 2, 0, 2 });
+        });
+
         const TestCase MMXShifts("MMX shifts by immediates and by registers, past the lanes' width, leave i386 results", []
         {
             Expect("mmx shifts", { 0x80017FFF, 0xF0000001, 33, 0, 64, 0, 3, 0, 0, 1 }, [](A& a)
