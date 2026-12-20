@@ -230,6 +230,11 @@ namespace bjit::benchmarks
                 const auto value = ecx & 127;
                 ebx += std::min(value, 63u) + (value < 63);
             }) },
+                { "byte select", &Program::ByteSelect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx & 255;
+                ebx += std::min(value, 127u) + (value < 127);
+            }) },
                 { "borrow mask", &Program::Mask, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 if (ecx & 7)

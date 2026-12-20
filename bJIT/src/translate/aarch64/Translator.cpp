@@ -1202,7 +1202,7 @@ namespace bjit::translate
                     src.mem.index == ZYDIS_REGISTER_NONE && src.mem.segment == ZYDIS_REGISTER_SS)
                 {
                     const auto& rhs = decoded[index - 1].Operands[1];
-                    if (rhs.type == ZYDIS_OPERAND_TYPE_MEMORY && rhs.mem.base == src.mem.base && rhs.mem.index == src.mem.index &&
+                    if (rhs.type == ZYDIS_OPERAND_TYPE_MEMORY && rhs.size == src.size && rhs.mem.base == src.mem.base && rhs.mem.index == src.mem.index &&
                         rhs.mem.segment == src.mem.segment && rhs.mem.disp.value == src.mem.disp.value)
                         return w9;
                 }
@@ -1411,15 +1411,15 @@ namespace bjit::translate
                 // Adding the negated immediate produces the same result, NZV
                 // and unsigned carry as subtraction for an encodable magnitude.
                 const bool reverse = !shift && !negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && constant > 0x80000000u && arm::Utils::is_add_sub_imm(0u - constant);
-                const bool immediate = unary || reverse || (!shift && !negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && arm::Utils::is_add_sub_imm(constant));
+                const bool immediate = unary || reverse || (!negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && (!shift || !constant) && arm::Utils::is_add_sub_imm(constant));
                 const bool aligned = (immediate || (shift && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)) && (constant & 15) == 0;
-                const auto emit = [&](auto right)
+                const auto emit = [&](auto right, auto... transform)
                 {
                     // Only bit 4 of a constant enters the auxiliary carry.
                     if (auxiliary && !aligned)
                     {
                         if (!immediate)
-                            a.eor(w11, left, right);
+                            a.eor(w11, left, right, transform...);
                         else if (constant & 16)
                             a.mvn(w11, left);
                         else
@@ -1430,19 +1430,28 @@ namespace bjit::translate
                     if (subtract != reverse)
                     {
                         if (update)
-                            a.subs(result, left, right);
+                            a.subs(result, left, right, transform...);
                         else
-                            a.sub(result, left, right);
+                            a.sub(result, left, right, transform...);
                     }
                     else if (update)
-                        a.adds(result, left, right);
+                        a.adds(result, left, right, transform...);
                     else
-                        a.add(result, left, right);
+                        a.add(result, left, right, transform...);
                 };
                 if (immediate)
                     emit(reverse ? 0u - constant : constant);
                 else if (negate)
                     emit(result);
+                else if (shift && src.type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                {
+                    // The shifted register form of SUBS aligns the second
+                    // operand for free. Keep W9 unshifted on either exit.
+                    const bool low = src.type == ZYDIS_OPERAND_TYPE_REGISTER && !ShiftOf(src.reg.value);
+                    const auto right = low ? Register(src.reg.value) : resume ? w9
+                                                                              : Read(src, w9);
+                    emit(right, lsl(shift));
+                }
                 else
                     emit(input(src, w9));
                 if (carry)
@@ -2822,7 +2831,7 @@ namespace bjit::translate
                     // including AH through BH. Other flags must be dead.
                     const bool zero = !live && (instruction.opcode & 14) == 4 && prev.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST &&
                                       (same || rhs.type == ZYDIS_OPERAND_TYPE_IMMEDIATE);
-                    if (!prev.Ruled && !prev.IsBarrier() && (zero || (prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && lhs.size == 32)))
+                    if (!prev.Ruled && !prev.IsBarrier() && (zero || prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP))
                     {
                         after[i].Select = SubtractCondition(instruction.opcode);
                         after[i - 1].Select = after[i].Select;

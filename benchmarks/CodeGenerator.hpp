@@ -44,6 +44,7 @@ namespace bjit::benchmarks
         guest::Address ScheduledLoop = 0;    ///< Counter with a store before the branch.
         guest::Address ByteScan = 0;         ///< Read bytes through a zero terminator.
         guest::Address Select = 0;           ///< Clamp against a stack limit and count values below it.
+        guest::Address ByteSelect = 0;       ///< A byte minimum and an unsigned comparison.
         guest::Address Mask = 0;             ///< Select an integer with a carry mask.
         guest::Address CallDirect = 0;       ///< A micro kernel: a call to a small function and its return.
         guest::Address CallIndirect = 0;     ///< A micro kernel: a call through a table of 16 small functions.

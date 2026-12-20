@@ -1019,6 +1019,24 @@ namespace bjit::tests
                 a.pop(x86::ecx);
                 a.pop(x86::ebx);
             }, { { 3, 3, 1, 0 }, 4, AllFlags });
+            Expect("word compare and dword select", { 7, 0x12340004, 0, 0 }, 0, [](A& a)
+            {
+                a.push(x86::ebx);
+                a.cmp(x86::ax, x86::word_ptr(x86::esp));
+                a.cmova(x86::eax, x86::dword_ptr(x86::esp));
+                a.pop(x86::ecx);
+            }, { { 0x12340004, 0x12340004, 0x12340004, 0 }, 4, AllFlags });
+            Expect("signed high byte selection", { 0x8001, 0x1ff, 0, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::ah, x86::bh);
+                a.setl(x86::dl);
+                a.movzx(x86::edx, x86::dl);
+            }, { { 0x8001, 0x1ff, 0, 1 }, 0x800, AllFlags });
+            Expect("byte compare ignores upper bits", { 0x12340000, 0xff00, 7, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::al, x86::bl);
+                a.cmove(x86::edx, x86::ecx);
+            }, { { 0x12340000, 0xff00, 7, 7 }, 0x44, AllFlags });
             Expect("extended high byte", { 0x80000000, 0x12345678, 1, 0 }, 0, [](A& a)
             {
                 a.cmp(x86::eax, x86::ecx);
