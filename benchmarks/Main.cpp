@@ -143,6 +143,10 @@ namespace bjit::benchmarks
                 if (value && value < 32 && value != 15)
                     ebx += value + 1;
             }) },
+                { "count up 32", &Program::CountUp, n(5e6), [](std::uint32_t iterations)
+            {
+                return iterations * (31u * 32 / 2);
+            } },
                 { "call direct", &Program::CallDirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
                 ebx += ebx;

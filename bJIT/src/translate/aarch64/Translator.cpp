@@ -182,7 +182,7 @@ namespace bjit::translate
         /// How a guest instruction makes its flags available.
         struct FlagPlan
         {
-            bool Counted;                   ///< A DEC followed by JNZ back to this block.
+            std::optional<CondCode> Loop;   ///< Condition on the block's own back edge.
             bool SaveResult;                ///< Keep a comparison across intervening instructions.
             unsigned Live;                  ///< Output flags needed in guest registers.
             std::optional<CondCode> Branch; ///< A jump using the preceding comparison directly.
@@ -412,7 +412,7 @@ namespace bjit::translate
                 flagsLive = live.Live;
                 directBranch = live.Branch;
                 saveResult = live.SaveResult;
-                counted = live.Counted;
+                loopCondition = live.Loop;
                 const auto& ins = decoded[index];
                 if (EndsBlock(ins.Instruction) || rewrite.Kind != StackForwarding::Rewrite::None)
                     scalarXmm.reset();
@@ -525,7 +525,7 @@ namespace bjit::translate
             StackForwarding::Action rewrite;             ///< T2 plan.
             std::optional<CondCode> directBranch;        ///< Branch before packing flags.
             Label startLabel;                            ///< Direct entry for a linked loop.
-            bool counted = false;                        ///< DEC/JNZ returning to this block.
+            std::optional<CondCode> loopCondition;       ///< Native back edge.
             bool saveResult = false;                     ///< The result must survive guest moves.
             unsigned comparisonWidth = 0;                ///< TEST operand width.
             std::vector<TestExit> nonzeroExits;          ///< Taken TEST/JNZ paths.
@@ -1073,23 +1073,28 @@ namespace bjit::translate
                 const auto& ins = decoded[index];
                 const auto next = ins.GetNextAddress();
                 const auto taken = next + std::uint32_t(args[0].imm.value.s);
-                if (counted)
+                if (loopCondition)
                 {
-                    const auto& counter = decoded[index - 1].Operands;
-                    const auto reg = Register(counter[0].reg.value);
+                    const auto& previous = decoded[index - 1];
+                    const auto operation = previous.Instruction.mnemonic;
+                    const auto& operands = previous.Operands;
                     // Re-enter only while this very translation remains linked.
-                    // A zero counter forces NE even if the link still matches.
+                    // A false loop condition forces NE even if the link matches.
                     LoadLink(taken);
                     a.adr(x14, startLabel);
-                    a.ccmp(x16, x14, 0, unsigned(CondCode::kNE));
+                    a.ccmp(x16, x14, 0, *loopCondition);
                     a.b_eq(startLabel);
 
-                    // On exit or invalidation recover the full DEC flags. X15
-                    // and X16 remain the slot and its acquired destination.
-                    a.add(reg, reg, 1);
-                    WordArithmetic(ZYDIS_MNEMONIC_DEC, counter[0], counter[1]);
+                    // Recompute the flags on exit or invalidation, preserving
+                    // X15 and X16 for a miss. Only DEC changed its operand.
+                    if (operation == ZYDIS_MNEMONIC_DEC)
+                    {
+                        const auto reg = Register(operands[0].reg.value);
+                        a.add(reg, reg, 1);
+                    }
+                    WordArithmetic(operation, operands[0], operands[1]);
                     const auto done = a.new_label();
-                    a.cbz(reg, done);
+                    a.b(arm::negate_cond(*loopCondition), done);
                     a.br(x16);
                     a.bind(done);
                     JumpTo(next);
@@ -1168,7 +1173,7 @@ namespace bjit::translate
             }
 
             /// Performs full-width arithmetic directly in the destination. No part of
-            /// NZCV crosses an observer. A counted DEC feeds the next JNZ directly.
+            /// NZCV crosses an observer. A linked loop consumes NZCV directly.
             /// @param op Arithmetic operation.
             /// @param dst Register result or first comparison operand.
             /// @param src Second operand, unused for unary operations.
@@ -1182,7 +1187,7 @@ namespace bjit::translate
                 const bool auxiliary = flagsLive & ZYDIS_CPUFLAG_AF;
                 const bool carry = !unary && (flagsLive & ZYDIS_CPUFLAG_CF);
                 const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
-                const bool update = carry || overflow || counted;
+                const bool update = carry || overflow || loopCondition;
                 const std::uint32_t constant = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) : 1;
                 // Adding the negated immediate produces the same result, NZV
                 // and unsigned carry as subtraction for an encodable magnitude.
@@ -1248,7 +1253,7 @@ namespace bjit::translate
                 const auto& src = args[1];
                 const unsigned bits = dst.size;
                 const bool mem = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
-                if (op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
+                if (!loopCondition && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
                 {
                     const auto value = Read(dst, w8);
                     ClearLogicFlags();
@@ -2220,6 +2225,56 @@ namespace bjit::translate
             return false;
         }
 
+        /// @param block Body including the final conditional jump.
+        /// @param live Flags read before being overwritten on re-entry.
+        /// @return Native condition when the operands are safe to reuse on exit.
+        std::optional<CondCode> LoopCondition(std::span<const DecodedInstruction> block, unsigned live)
+        {
+            if (block.size() < 2)
+                return std::nullopt;
+            const auto& jump = block.back();
+            const auto& comparison = block[block.size() - 2];
+            const auto& first = comparison.Operands[0];
+            if (jump.Instruction.meta.category != ZYDIS_CATEGORY_COND_BR || jump.IsBarrier() || jump.Ruled ||
+                jump.GetNextAddress() + std::uint32_t(jump.Operands[0].imm.value.s) != block.front().Address ||
+                comparison.IsBarrier() || comparison.Ruled || first.type != ZYDIS_OPERAND_TYPE_REGISTER || first.size != 32)
+                return std::nullopt;
+
+            if (comparison.Instruction.mnemonic == ZYDIS_MNEMONIC_DEC && jump.Instruction.mnemonic == ZYDIS_MNEMONIC_JNZ && !(live & (ArithmeticFlags & ~ZYDIS_CPUFLAG_CF)))
+                return CondCode::kNE;
+
+            // A memory operand could change between the compare and a miss.
+            const auto type = comparison.Operands[1].type;
+            if (comparison.Instruction.mnemonic != ZYDIS_MNEMONIC_CMP || (live & ArithmeticFlags) ||
+                (type != ZYDIS_OPERAND_TYPE_REGISTER && type != ZYDIS_OPERAND_TYPE_IMMEDIATE))
+                return std::nullopt;
+            switch (jump.Instruction.mnemonic)
+            {
+            case ZYDIS_MNEMONIC_JZ:
+                return CondCode::kEQ;
+            case ZYDIS_MNEMONIC_JNZ:
+                return CondCode::kNE;
+            case ZYDIS_MNEMONIC_JL:
+                return CondCode::kLT;
+            case ZYDIS_MNEMONIC_JLE:
+                return CondCode::kLE;
+            case ZYDIS_MNEMONIC_JNL:
+                return CondCode::kGE;
+            case ZYDIS_MNEMONIC_JNLE:
+                return CondCode::kGT;
+            case ZYDIS_MNEMONIC_JB:
+                return CondCode::kLO;
+            case ZYDIS_MNEMONIC_JBE:
+                return CondCode::kLS;
+            case ZYDIS_MNEMONIC_JNB:
+                return CondCode::kHS;
+            case ZYDIS_MNEMONIC_JNBE:
+                return CondCode::kHI;
+            default:
+                return std::nullopt;
+            }
+        }
+
         /// @param block Unmodified guest instruction boundaries.
         /// @param options Includes observer boundaries and the T2 switch.
         /// @return Output flags needed before the next unconditional overwrite.
@@ -2273,21 +2328,13 @@ namespace bjit::translate
                     live = ArithmeticFlags;
                 }
             }
-            // A linked back edge can bypass DEC flag synthesis only when
-            // this block overwrites those flags before any read or observer.
-            if (options.T2 && block.size() >= 2 && !debug && !(live & (ArithmeticFlags & ~ZYDIS_CPUFLAG_CF)))
+            if (options.T2 && !debug)
             {
-                const auto& jump = block.back();
-                const auto& dec = block[block.size() - 2];
-                const auto& counter = dec.Operands[0];
-                if (jump.Instruction.mnemonic == ZYDIS_MNEMONIC_JNZ && !jump.IsBarrier() && !jump.Ruled &&
-                    jump.GetNextAddress() + std::uint32_t(jump.Operands[0].imm.value.s) == block.front().Address &&
-                    dec.Instruction.mnemonic == ZYDIS_MNEMONIC_DEC && !dec.IsBarrier() && !dec.Ruled &&
-                    counter.type == ZYDIS_OPERAND_TYPE_REGISTER && counter.size == 32)
+                if (const auto condition = LoopCondition(block, live))
                 {
                     after[block.size() - 2].Live = 0;
-                    after[block.size() - 2].Counted = true;
-                    after[block.size() - 1].Counted = true;
+                    after[block.size() - 2].Loop = condition;
+                    after[block.size() - 1].Loop = condition;
                 }
             }
             return after;

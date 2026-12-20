@@ -561,6 +561,36 @@ namespace bjit::tests
             Expect("scheduled fallthrough", { 2, 0, 0, 0 }, 0, check, { { 1, 0, 1, 1 }, 0, AllFlags });
         });
 
+        const TestCase ComparisonLoops("Linked signed and unsigned loops preserve comparison flags on exit", []
+        {
+            Expect("signed loop", { 0xffffffc0, 0, 0, 0 }, 0, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.inc(x86::ebx);
+                a.inc(x86::eax);
+                a.cmp(x86::eax, 0);
+                a.jl(loop);
+            }, { { 0, 64, 0, 0 }, 0x44, AllFlags });
+            Expect("unsigned loop", { 0x7ffffff0, 0, 0, 0x80000010 }, 0, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.inc(x86::ebx);
+                a.add(x86::eax, 3);
+                a.cmp(x86::eax, x86::edx);
+                a.jb(loop);
+            }, { { 0x80000011, 11, 0, 0x80000010 }, 0, AllFlags });
+            Expect("negative immediate loop", { 0xffffff00, 0, 0, 0 }, 0, [](x86::Assembler& a)
+            {
+                const auto loop = a.new_label();
+                a.bind(loop);
+                a.inc(x86::eax);
+                a.cmp(x86::eax, -1);
+                a.jne(loop);
+            }, { { 0xffffffff, 0, 0, 0 }, 0x44, AllFlags });
+        });
+
         const TestCase Bits("BT, BTS, BTR, BTC, BSF, BSR and BSWAP leave i386 results and flags", []
         {
             Expect("bt eax, 5", { 0x20, 0, 0, 0 }, 0, [](A& a)
