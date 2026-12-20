@@ -418,6 +418,35 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 550);
         });
 
+        const TestCase IndirectCollision("Indirect calls distinguish targets sharing the same low 16 bits", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x68, 0x80, 0x10, 0x01, 0x00, // push first
+                0xFF, 0x14, 0x24,             // call [esp]
+                0xFF, 0x14, 0x24,             // call [esp]
+                0x68, 0x80, 0x10, 0x02, 0x00, // push second
+                0xFF, 0x14, 0x24,             // call [esp]
+                0xFF, 0x14, 0x24,             // call [esp]
+                0x58,                         // pop eax
+                0xFF, 0x14, 0x24,             // call [esp]
+                0x58,                         // pop eax
+                0xC3,                         // ret
+            };
+            guest::Machine machine;
+            BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
+            unsigned order = 0;
+            for (unsigned i : { 1u, 2u })
+            {
+                machine.BindFunction((i << 16) + 0x1080, [i, &order](guest::CallFrame&)
+                {
+                    order = order * 10 + i;
+                }, guest::CallingConvention::Cdecl, 0);
+            }
+            const auto stop = machine.Run();
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(order == 11221);
+        });
+
         const TestCase IndirectTargetRewritten("An indirect call whose target is rewritten runs the new code", []
         {
             constexpr std::uint8_t Code[] = {

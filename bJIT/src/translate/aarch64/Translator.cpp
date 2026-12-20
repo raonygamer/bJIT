@@ -72,22 +72,24 @@ namespace bjit::translate
             a.br(x16);
         }
 
-        /// Reserves the common prefix. Only indirect transfers enter here.
+        /// Only indirect transfers enter the check. A hit falls through to the block.
         /// @param a Destination assembler.
-        /// @param entry Guest key to check after indexing by the low bits.
-        void EmitIndirectEntry(Assembler& a, guest::Address entry)
+        /// @param entry Guest key whose low 16 bits selected this table slot.
+        /// @return Offset of the indirect check within the common prefix.
+        std::size_t EmitIndirectEntry(Assembler& a, guest::Address entry)
         {
-            const Label hit = a.new_label();
-            a.mov(w16, entry);
-            a.cmp(Target, w16);
-            a.b_eq(hit);
+            static_assert(BlockLinker::IndirectIndexBits == 16);
+            constexpr auto check = IndirectEntrySize - 3 * sizeof(std::uint32_t);
+            const Label miss = a.new_label();
+            a.bind(miss);
             a.ldr(x16, Field(offsetof(ThreadContext, IndirectMiss)));
             a.br(x16);
-            while (a.offset() < IndirectEntrySize)
-            {
+            while (a.offset() < check)
                 a.nop();
-            }
-            a.bind(hit);
+            a.movz(w16, entry >> 16);
+            a.cmp(w16, Target, lsr(16));
+            a.b_ne(miss);
+            return check;
         }
 
         /// Emits a hook or conditional debugger stop without touching guest registers.
@@ -1029,6 +1031,14 @@ namespace bjit::translate
                 NormalizeFP();
             }
 
+            /// @param op Guest destination resolved before changing the stack.
+            void LoadTarget(const ZydisDecodedOperand& op)
+            {
+                const auto source = Read(op, Target);
+                if (source.id() != Target.id())
+                    a.mov(Target, source);
+            }
+
             /// @param op Call target, direct or indirect.
             void Call(const ZydisDecodedOperand& op)
             {
@@ -1037,7 +1047,7 @@ namespace bjit::translate
                 const bool direct = op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
                 if (!direct)
                 {
-                    a.mov(Target, Read(op, w8));
+                    LoadTarget(op);
                 }
                 a.mov(w8, next);
                 Push(w8);
@@ -2577,7 +2587,7 @@ namespace bjit::translate
                 {
                     Flush();
                     const auto start = Position();
-                    a.mov(Target, Read(dst, w8));
+                    LoadTarget(dst);
                     LookUp(a);
                     Span(start, CodePart::IndirectLookup);
                     ended = true;
@@ -3321,7 +3331,7 @@ namespace bjit::translate
         EncodingErrors errors;
         result.Code->set_error_handler(&errors);
         Assembler a(result.Code.get());
-        EmitIndirectEntry(a, entry);
+        result.IndirectCheck = EmitIndirectEntry(a, entry);
         result.Translation.Instructions.emplace_back(0, entry);
         result.Translation.Changes.emplace_back(TranslationStage::Binding, entry, entry);
         StoreIP(a, entry);
@@ -3344,7 +3354,7 @@ namespace bjit::translate
         EncodingErrors errors;
         result.Code->set_error_handler(&errors);
         Assembler a(result.Code.get());
-        EmitIndirectEntry(a, entry);
+        result.IndirectCheck = EmitIndirectEntry(a, entry);
         BlockBuilder builder(a, *this, result, decoded, stubs.GetExitAddress(), based, recordSpans.load(std::memory_order_relaxed));
         const auto live = LiveFlags(decoded, options);
         const auto marks = WritePlan::Plan(decoded);

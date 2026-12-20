@@ -76,14 +76,14 @@ namespace bjit::translate::aarch64
         a.bfi(Flags, w12, 6, 1);
     }
 
-    /// Looks up Target. The indirect prefix verifies all 32 bits.
-    /// @param a Destination assembler. X15 and X16 are scratch.
+    /// The table selects by the low half of Target. The entry verifies the high half.
+    /// @param a Destination assembler. X16 is scratch.
     /// @param call Use the link register for a guest call.
     inline void LookUp(Assembler& a, bool call = false)
     {
         a.ldr(x16, Field(offsetof(execute::ThreadContext, IndirectTable)));
-        a.ubfx(w15, Target, 0, BlockLinker::IndirectIndexBits);
-        a.add(x16, x16, x15, lsl(3));
+        static_assert(BlockLinker::IndirectIndexBits == 16);
+        a.add(x16, x16, Target, uxth(3));
         a.ldar(x16, ptr(x16));
         if (call)
             a.blr(x16);
