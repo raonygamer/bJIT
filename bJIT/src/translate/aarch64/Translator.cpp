@@ -480,7 +480,7 @@ namespace bjit::translate
                     a.bind(exit.Slot);
                     a.mov(CV, wzr);
                     if (!exit.Constant && exit.Width == 32 && exit.Value.id() != FlagResult.id())
-                        StoreLogicWord(exit.Value);
+                        StoreWordWithoutAF(exit.Value);
                     else
                     {
                         if (exit.Constant)
@@ -1809,9 +1809,9 @@ namespace bjit::translate
                     a.mov(Auxiliary, result);
             }
 
-            /// @param value Zero-extended logical word. Copy the result and
-            /// suppress AF together, including on a deferred TEST exit.
-            void StoreLogicWord(Gp value)
+            /// @param value Zero-extended word with a known clear AF.
+            /// Copy the result and mark AF clear in the same instruction.
+            void StoreWordWithoutAF(Gp value)
             {
                 a.orr(FlagResult.x(), value.x(), std::uint64_t{ 1 } << ClearAF);
             }
@@ -1824,7 +1824,7 @@ namespace bjit::translate
                 {
                     if (flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF))
                         a.mov(CV, wzr);
-                    StoreLogicWord(value);
+                    StoreWordWithoutAF(value);
                     ResultFlags(FlagResult, bits);
                     return;
                 }
@@ -1940,7 +1940,12 @@ namespace bjit::translate
                     left = w(*copySource);
                 else if (!negate)
                     left = store ? w8 : input(dst, w8);
-                const bool auxiliary = live & ZYDIS_CPUFLAG_AF;
+                // Adding or subtracting a multiple of 16 cannot carry or
+                // borrow across bit four. Fold AF into the result copy.
+                const bool clearAF = (live & ZYDIS_CPUFLAG_AF) && result.id() != FlagResult.id() &&
+                                     (op == ZYDIS_MNEMONIC_ADD || op == ZYDIS_MNEMONIC_SUB) &&
+                                     src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !(src.imm.value.u & 15);
+                const bool auxiliary = !clearAF && (live & ZYDIS_CPUFLAG_AF);
                 const bool carry = !unary && (live & ZYDIS_CPUFLAG_CF);
                 const bool overflow = live & ZYDIS_CPUFLAG_OF;
                 const bool update = carry || overflow || loopBranch || selection;
@@ -2014,6 +2019,11 @@ namespace bjit::translate
                 }
                 if (resume)
                     StoreResult(result, 32, true);
+                else if (clearAF)
+                {
+                    StoreWordWithoutAF(result);
+                    ResultFlags(FlagResult, 32);
+                }
                 else
                     ResultFlags(result, 32);
             }

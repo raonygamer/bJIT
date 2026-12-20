@@ -413,6 +413,14 @@ namespace bjit::tests
                     }, { { value - delta, 0, 0, 0 }, borrow, 16 });
                 }
             }
+            Expect("aligned add overflows", { 0x7ffffff1, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.add(x86::eax, 16);
+            }, { { 0x80000001, 0, 0, 0 }, 0x880, AllFlags | 16 });
+            Expect("aligned subtraction borrows", { 15, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.sub(x86::eax, 16);
+            }, { { 0xffffffff, 0, 0, 0 }, 0x85, AllFlags | 16 });
             Expect("byte borrow", { 0x703, 0, 0, 0 }, 0, [](A& a)
             {
                 a.cmp(x86::ah, 8);
