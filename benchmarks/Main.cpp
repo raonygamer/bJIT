@@ -153,6 +153,12 @@ namespace bjit::benchmarks
                 if (value > 1 && value < 63)
                     ebx += value;
             }) },
+                { "positive guards", &Program::Positive, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx & 63;
+                if (value > 2 && ((value - 2) & 7))
+                    ebx += value - 2;
+            }) },
                 { "range guards", &Program::RangeGuards, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto value = ecx & 63;

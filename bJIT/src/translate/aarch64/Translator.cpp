@@ -184,6 +184,7 @@ namespace bjit::translate
         {
             std::optional<CondCode> Select; ///< Subtraction feeding a conditional operation.
             std::optional<CondCode> Loop;   ///< Condition on the block's own back edge.
+            bool SignedTest;                ///< Signed condition on a full-width TEST result.
             bool BitBranch;                 ///< A single tested bit feeds TBZ or TBNZ.
             bool SaveResult;                ///< Keep a comparison across intervening instructions.
             unsigned Live;                  ///< Output flags needed in guest registers.
@@ -347,7 +348,7 @@ namespace bjit::translate
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
                     Direct(exit.Address, false);
                 }
-                for (const auto& exit : nonzeroExits)
+                for (const auto& exit : testExits)
                 {
                     a.bind(exit.Slot);
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
@@ -427,6 +428,7 @@ namespace bjit::translate
                 rewrite = action;
                 flagsLive = live.Live;
                 directBranch = live.Branch;
+                signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
                 loopCondition = live.Loop;
@@ -510,7 +512,7 @@ namespace bjit::translate
                 unsigned Source;        ///< CMP that produced NZCV and W28.
             };
 
-            /// A nonzero TEST result still supplies sign and parity on exit.
+            /// Keep the TEST result for ordered exits and nonzero exits.
             struct TestExit
             {
                 Label Slot;             ///< Branch target.
@@ -557,13 +559,14 @@ namespace bjit::translate
             bool extendedSet = false;                    ///< The preceding CSET also implemented this MOVZX.
             std::optional<CondCode> selection;           ///< Select directly from the subtraction flags.
             std::optional<CondCode> loopCondition;       ///< Native back edge.
+            bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
             unsigned testedBit = 0;                      ///< Bit in the containing register.
             std::uint32_t bitResult = 0;                 ///< Sign-extended result on the taken TBNZ path.
             bool saveResult = false;                     ///< The result must survive guest moves.
             unsigned comparisonWidth = 0;                ///< TEST operand width.
             std::vector<CompareExit> compareExits;       ///< Signed and unsigned integer exits.
-            std::vector<TestExit> nonzeroExits;          ///< Taken TEST/JNZ paths.
+            std::vector<TestExit> testExits;             ///< TEST exits needing the result.
             Gp comparison;                               ///< Integer result consumed by an adjacent JZ.
             std::vector<Link> equalExits;                ///< Taken paths that need the flags for equality.
             std::vector<Link> floatExits;                ///< Taken paths that need FCMP converted.
@@ -1223,11 +1226,18 @@ namespace bjit::translate
                         a.b(*selection, target);
                         return;
                     }
-                    if (*directBranch == CondCode::kNE)
+                    if (signedTest || *directBranch == CondCode::kNE)
                     {
                         const auto target = a.new_label();
-                        nonzeroExits.push_back({ target, taken, comparison, comparisonWidth, bitBranch ? bitResult : 0 });
-                        if (bitBranch)
+                        testExits.push_back({ target, taken, comparison, comparisonWidth, bitBranch ? bitResult : 0 });
+                        if (signedTest)
+                        {
+                            // TEST clears OF. A signed branch can consume N
+                            // and Z directly, including zero on a JLE exit.
+                            a.cmp(comparison, 0);
+                            a.b(*directBranch, target);
+                        }
+                        else if (bitBranch)
                             a.tbnz(comparison, testedBit, target);
                         else
                             a.cbnz(comparison, target);
@@ -2620,14 +2630,24 @@ namespace bjit::translate
                         }
                         else
                         {
-                            after[i].Branch = instruction.mnemonic == ZYDIS_MNEMONIC_JZ ? CondCode::kEQ : CondCode::kNE;
+                            // TEST clears CF, so JBE/JNBE reduce to JZ/JNZ.
+                            const auto jump = instruction.mnemonic;
+                            if (jump == ZYDIS_MNEMONIC_JZ || jump == ZYDIS_MNEMONIC_JBE)
+                                after[i].Branch = CondCode::kEQ;
+                            else if (jump == ZYDIS_MNEMONIC_JNZ || jump == ZYDIS_MNEMONIC_JNBE)
+                                after[i].Branch = CondCode::kNE;
+                            else
+                            {
+                                after[i].SignedTest = true;
+                                after[i].Branch = SubtractCondition(instruction.opcode);
+                            }
                             auto& test = after[*source];
                             test.SaveResult = SaveComparison(block.subspan(*source, i - *source));
                             // A ruled tail can contain arbitrary amounts of code,
                             // beyond the short displacement of a bit branch.
                             const auto& producer = block[*source];
                             const auto& mask = producer.Operands[1];
-                            if (!test.SaveResult && !ruledTail && producer.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && mask.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                            if (!after[i].SignedTest && !test.SaveResult && !ruledTail && producer.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && mask.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
                                 std::has_single_bit(std::uint32_t(mask.imm.value.u) & (0xffffffffu >> (32 - producer.Operands[0].size))))
                                 test.BitBranch = after[i].BitBranch = true;
                         }

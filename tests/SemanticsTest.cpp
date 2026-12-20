@@ -627,6 +627,28 @@ namespace bjit::tests
             }, { { 0x3f800000, 0x40000000, 0x3f800000, 0x40000000 }, 0, 0, 0x40000000 });
         });
 
+        const TestCase SignedTests("TEST guards preserve their result across moves and clear carry", []
+        {
+            const auto guards = [](A& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::eax, x86::eax);
+                a.mov(x86::eax, 1);
+                a.jle(done);
+                a.test(x86::bh, 8);
+                a.jbe(done);
+                a.test(x86::edx, 0x80000000);
+                a.js(done);
+                a.add(x86::ecx, 1);
+                a.bind(done);
+            };
+            Expect("negative", { 0x80000003, 0, 0, 0 }, 0, guards, { { 1, 0, 0, 0 }, 0x84, AllFlags });
+            Expect("zero", { 0, 0, 0, 0 }, 0, guards, { { 1, 0, 0, 0 }, 0x44, AllFlags });
+            Expect("clear carry", { 1, 8, 0, 0 }, 0, guards, { { 1, 8, 0, 0 }, 0x44, AllFlags });
+            Expect("sign mask", { 1, 0x800, 0, 0xffffffff }, 0, guards, { { 1, 0x800, 0, 0xffffffff }, 0x84, AllFlags });
+            Expect("positive", { 1, 0x800, 0, 0 }, 0, guards, { { 1, 0x800, 1, 0 }, 0, AllFlags });
+        });
+
         const TestCase RangeBranches("Ordered guards retain the comparison flags on each exit", []
         {
             const auto guards = [](A& a)

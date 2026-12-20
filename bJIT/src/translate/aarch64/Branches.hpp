@@ -22,7 +22,9 @@ namespace bjit::translate::aarch64
             if (prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && prev.Operands[0].size == 32 && !prev.IsBarrier() && !prev.Ruled)
                 return prefix.size() - 2;
         }
-        if (jump != ZYDIS_MNEMONIC_JZ && jump != ZYDIS_MNEMONIC_JNZ)
+        const bool zero = jump == ZYDIS_MNEMONIC_JZ || jump == ZYDIS_MNEMONIC_JNZ || jump == ZYDIS_MNEMONIC_JBE || jump == ZYDIS_MNEMONIC_JNBE;
+        if (!zero && jump != ZYDIS_MNEMONIC_JS && jump != ZYDIS_MNEMONIC_JNS && jump != ZYDIS_MNEMONIC_JL && jump != ZYDIS_MNEMONIC_JNL &&
+            jump != ZYDIS_MNEMONIC_JLE && jump != ZYDIS_MNEMONIC_JNLE)
             return std::nullopt;
         for (auto i = prefix.size() - 1; i-- > 0;)
         {
@@ -36,7 +38,9 @@ namespace bjit::translate::aarch64
                     return i;
                 return std::nullopt;
             case ZYDIS_MNEMONIC_TEST:
-                return i;
+                if (zero || ins.Operands[0].size == 32)
+                    return i;
+                return std::nullopt;
             // These leave both EFLAGS and the reserved result register intact.
             case ZYDIS_MNEMONIC_PUSH:
             case ZYDIS_MNEMONIC_POP:
