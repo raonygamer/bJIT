@@ -1017,6 +1017,17 @@ namespace bjit::benchmarks
             a.call(doubled);
             a.add(x86::ebx, x86::eax);
         }) });
+        const Label addOne = generator.Small(1);
+        named.push_back({ &program.CallSeries, generator.Kernel([&]
+        {
+            a.mov(x86::eax, x86::ebx);
+            a.call(addOne);
+            a.mov(x86::edx, x86::eax);
+            a.call(addOne);
+            a.lea(x86::eax, x86::ptr(x86::edx, x86::eax));
+            a.call(addOne);
+            a.add(x86::ebx, x86::eax);
+        }) });
         std::vector<Label> smalls;
         for (std::int32_t index = 0; index < 16; index++)
         {

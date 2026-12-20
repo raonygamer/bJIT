@@ -357,6 +357,10 @@ namespace bjit::benchmarks
             {
                 ebx += ebx;
             }) },
+                { "call series", &Program::CallSeries, n(40e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
+            {
+                ebx += 2 * ebx + 4;
+            }) },
                 { "call indirect", &Program::CallIndirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += ebx + (ecx & 15) * 3 + 1;

@@ -484,6 +484,11 @@ namespace bjit::translate
                 if (!checks.empty())
                 {
                     const auto start = Position();
+                    if (savedMiss.is_valid())
+                    {
+                        a.bind(savedMiss);
+                        a.ldr(x30, ptr_post(sp, 16));
+                    }
                     a.bind(returnMiss);
                     // Only a retired check can publish an invalidation. Pair
                     // its release store with an acquire before reading the table.
@@ -713,6 +718,8 @@ namespace bjit::translate
             std::pmr::vector<Link> floatExits{ &temporary };          ///< Taken paths that need FCMP converted.
             std::pmr::vector<Link> divideFaults{ &temporary };        ///< Divide errors before writing either guest result.
             std::pmr::vector<Link> links{ &temporary };               ///< Direct exits.
+            bool savedLink = false;                                   ///< X30 is still on the host stack between calls.
+            Label savedMiss;                                          ///< A return mismatch with the caller link still stacked.
             Label returnMiss;                                         ///< Shared by invalidated and mismatched return addresses.
             std::pmr::vector<Check> checks{ &temporary };             ///< Return address literals.
             std::pmr::vector<Literal> literals{ &temporary };         ///< Rule data.
@@ -1196,6 +1203,31 @@ namespace bjit::translate
                     a.mov(Target, source);
             }
 
+            /// @return Whether another call follows straight-line argument setup.
+            bool AnotherCall() const
+            {
+                if (!block.T2 || block.Debug)
+                    return false;
+                for (unsigned i = index + 1; i < decoded.size(); ++i)
+                {
+                    const auto& ins = decoded[i];
+                    if (ins.IsBarrier() || ins.Ruled)
+                        return false;
+                    switch (ins.Instruction.mnemonic)
+                    {
+                    case ZYDIS_MNEMONIC_MOV:
+                    case ZYDIS_MNEMONIC_LEA:
+                    case ZYDIS_MNEMONIC_PUSH:
+                        break;
+                    case ZYDIS_MNEMONIC_CALL:
+                        return ins.Instruction.meta.branch_type != ZYDIS_BRANCH_TYPE_FAR;
+                    default:
+                        return false;
+                    }
+                }
+                return false;
+            }
+
             /// @param op Call target, direct or indirect.
             void Call(const ZydisDecodedOperand& op)
             {
@@ -1214,7 +1246,8 @@ namespace bjit::translate
                 Flush();
                 // BLR supplies this call's continuation. Only the previous
                 // link needs to be spilled, so leaf functions return directly.
-                a.str(x30, ptr_pre(sp, -16));
+                if (!savedLink)
+                    a.str(x30, ptr_pre(sp, -16));
                 if (direct)
                 {
                     Direct(next + std::uint32_t(op.imm.value.s), true);
@@ -1225,7 +1258,13 @@ namespace bjit::translate
                     LookUp(a, true);
                     Span(lookup, CodePart::IndirectLookup);
                 }
-                a.ldr(x30, ptr_post(sp, 16));
+                // A series of calls shares the outer link. A mismatch must
+                // release it before resuming at an arbitrary guest address.
+                savedLink = AnotherCall();
+                if (!savedLink)
+                    a.ldr(x30, ptr_post(sp, 16));
+                else if (!savedMiss.is_valid())
+                    savedMiss = a.new_label();
                 const auto start = Position();
                 if (checks.empty())
                     returnMiss = a.new_label();
@@ -1235,7 +1274,7 @@ namespace bjit::translate
                 // the retirement sentinel. A match publishes no new state.
                 a.ldr(w16, ptr(slot));
                 a.cmp(Target, w16);
-                a.b_ne(returnMiss);
+                a.b_ne(savedLink ? savedMiss : returnMiss);
                 Span(start, CodePart::ReturnCheck);
             }
 
