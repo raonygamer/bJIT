@@ -584,6 +584,18 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::esi);
             a.xor_(x86::ebx, x86::edi);
         }) });
+        named.push_back({ &program.TableAddress, generator.Kernel([&]
+        {
+            a.lea(x86::edx, x86::ptr(offsets));
+            a.mov(x86::esi, x86::ecx);
+            a.and_(x86::esi, 7);
+            const auto field = x86::dword_ptr(x86::edx, x86::esi, 2, 4);
+            a.mov(x86::eax, field);
+            a.lea(x86::edi, field);
+            a.sub(x86::edi, x86::edx);
+            a.add(x86::ebx, x86::eax);
+            a.xor_(x86::ebx, x86::edi);
+        }) });
         named.push_back({ &program.MemoryRandom, generator.Kernel([&]
         {
             a.imul(x86::edi, x86::edi, 1664525);

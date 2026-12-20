@@ -1752,6 +1752,33 @@ namespace bjit::tests
             {
                 a.mov(x86::eax, x86::dword_ptr(x86::eax, 0x12345678));
             }, { { 0x1234abcd, 0, 0, 0 }, 0, 0, 0x1234abcd });
+            Expect("load and update the same indexed field", { Buffer - 16, 0, 3, 0 }, 0xff010203, [](A& a)
+            {
+                const auto field = x86::dword_ptr(x86::eax, x86::ecx, 2, 4);
+                a.mov(x86::ebx, field);
+                a.and_(x86::ebx, 0xffffff);
+                a.or_(x86::ebx, 0x10000000);
+                a.mov(field, x86::ebx);
+            }, { { Buffer - 16, 0x10010203, 3, 0 }, 4, AllFlags, 0x10010203 });
+            Expect("address calculation after changing the index", { Buffer - 16, 0, 3, 0 }, 5, [](A& a)
+            {
+                const auto field = x86::dword_ptr(x86::eax, x86::ecx, 2, 4);
+                a.mov(x86::ebx, field);
+                a.add(x86::ecx, x86::ebx);
+                a.lea(x86::edx, field);
+            }, { { Buffer - 16, 5, 8, Buffer + 20 }, 0, AllFlags, 5 });
+            Expect("loaded pointer replaces its own base", { Buffer - 4, 0, 0, 0 }, 7, [](A& a)
+            {
+                a.mov(x86::eax, x86::dword_ptr(x86::eax, 4));
+                a.lea(x86::edx, x86::ptr(x86::eax, 4));
+            }, { { 7, 0, 0, 11 }, 0, 0, 7 });
+            Expect("indexed XOR consumes the current field", { Buffer, 0, 3, 0 }, 7, [](A& a)
+            {
+                const auto field = x86::dword_ptr(x86::eax, x86::ecx, 2, -12);
+                a.mov(x86::ebx, field);
+                a.add(x86::edx, x86::ebx);
+                a.xor_(field, x86::edx);
+            }, { { Buffer, 7, 3, 7 }, 0x44, AllFlags, 0 });
             Expect("overlapping base and scaled index", { Buffer, 0, 3, 0 }, 0x12345678, [](A& a)
             {
                 a.lea(x86::eax, x86::ptr(x86::eax, x86::ecx, 2, -12));

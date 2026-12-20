@@ -906,6 +906,50 @@ namespace bjit::translate
                 return ptr(Target.x(), offset);
             }
 
+            unsigned offsetAfter = 0; ///< First instruction after a MOV that formed a guest offset in W13.
+
+            /// @param op Memory or LEA operand.
+            /// @return Whether W13 still holds this exact wrapping guest address.
+            bool ReuseOffset(const ZydisDecodedOperand& op) const
+            {
+                if (!offsetAfter || index - offsetAfter > 2)
+                    return false;
+                const auto& ins = decoded[index];
+                const auto& m = op.mem;
+                const auto& loaded = decoded[offsetAfter - 1].Operands[1].mem;
+                const auto operation = ins.Instruction.mnemonic;
+                if (operation != ZYDIS_MNEMONIC_MOV && operation != ZYDIS_MNEMONIC_LEA && operation != ZYDIS_MNEMONIC_XOR)
+                    return false;
+                if (ins.IsBarrier() || ins.Ruled || ins.Instruction.address_width != 32 || m.segment == ZYDIS_REGISTER_FS ||
+                    m.base != loaded.base || m.index != loaded.index || m.scale != loaded.scale || m.disp.value != loaded.disp.value)
+                    return false;
+
+                // Only cross register operations whose lowering leaves W13
+                // and both address inputs untouched. Memory is read afresh.
+                for (unsigned i = offsetAfter; i < index; ++i)
+                {
+                    const auto& step = decoded[i];
+                    switch (step.Instruction.mnemonic)
+                    {
+                    case ZYDIS_MNEMONIC_ADD:
+                    case ZYDIS_MNEMONIC_SUB:
+                    case ZYDIS_MNEMONIC_XOR:
+                    case ZYDIS_MNEMONIC_AND:
+                    case ZYDIS_MNEMONIC_OR:
+                    case ZYDIS_MNEMONIC_TEST:
+                    case ZYDIS_MNEMONIC_CMP:
+                        break;
+                    default:
+                        return false;
+                    }
+                    const auto& dst = step.Operands[0];
+                    if (step.IsBarrier() || step.Ruled || dst.type != ZYDIS_OPERAND_TYPE_REGISTER || dst.size != 32 ||
+                        dst.reg.value == m.base || dst.reg.value == m.index || step.Operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY)
+                        return false;
+                }
+                return true;
+            }
+
             /// @param op Operand accessed by a single load or store.
             /// @param store Whether the access needs a write mark.
             /// @return A direct address where possible, otherwise a wrapped offset in W13.
@@ -925,12 +969,17 @@ namespace bjit::translate
                     if (!based && (m.base == ZYDIS_REGISTER_ESP || frame) && FitsOffset(m.disp.value, op.size / 8))
                         return ptr(base, m.disp.value);
                 }
-                if (based && m.segment != ZYDIS_REGISTER_FS)
-                {
+                if (m.segment == ZYDIS_REGISTER_FS)
+                    return Memory(op);
+                if (!ReuseOffset(op))
                     EffectiveOffset(w13, op);
-                    return ptr(Base, x13);
-                }
-                return Memory(op);
+                const auto& ins = decoded[index];
+                const auto& dst = ins.Operands[0];
+                if (!store && ins.Instruction.mnemonic == ZYDIS_MNEMONIC_MOV && dst.type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                    dst.size == 32 && dst.reg.value != m.base && dst.reg.value != m.index && ins.Instruction.address_width == 32 &&
+                    block.T2 && !block.Debug && !ins.IsBarrier() && !ins.Ruled)
+                    offsetAfter = index + 1;
+                return based ? ptr(Base, x13) : ptr(x13);
             }
 
             /// Marks the guest offset used by a single store, including a direct register base.
@@ -3445,7 +3494,10 @@ namespace bjit::translate
                     if (inst.address_width == 32 && src.mem.disp.value == -1 && src.mem.base != ZYDIS_REGISTER_NONE &&
                         src.mem.index == ZYDIS_REGISTER_NONE && DeferMask(Register(src.mem.base), ZYDIS_MNEMONIC_NOT))
                         return;
-                    EffectiveOffset(Register(dst.reg.value), src);
+                    if (ReuseOffset(src))
+                        a.mov(Register(dst.reg.value), w13);
+                    else
+                        EffectiveOffset(Register(dst.reg.value), src);
                 }
                 else
                 {

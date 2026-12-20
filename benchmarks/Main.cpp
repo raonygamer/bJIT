@@ -198,6 +198,11 @@ namespace bjit::benchmarks
                 const auto entry = (ecx & 7) * 3 + 1;
                 ebx = (ebx + entry) ^ (entry + 24);
             }) },
+                { "offset address", &Program::TableAddress, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto index = (ecx & 7) + 1;
+                ebx = (ebx + index * 3 + 1) ^ (index * 4);
+            }) },
                 { "memory random 16 MB", &Program::MemoryRandom, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t)
             {
                 edi = LCG(edi);
