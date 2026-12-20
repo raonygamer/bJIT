@@ -11,22 +11,21 @@ namespace bjit::translate::aarch64
 {
     using namespace asmjit::a64;
 
-    constexpr Gp Context = x19;    ///< ThreadContext for this invocation.
-    constexpr Gp Base = x20;       ///< Four-gigabyte aligned guest base, zero for identity.
-    constexpr Gp Flags = w21;      ///< i386 EFLAGS except AF, ZF, SF and PF, independent of NZCV.
-    constexpr Gp Pages = x22;      ///< Write mark map.
-    constexpr Gp Written = w23;    ///< Page mark in W23 and the logical flag mask above it.
-    constexpr Gp Indirect = x24;   ///< Base of the per-machine indirect branch table.
-    constexpr Gp Status = w25;     ///< Guest-visible x87 comparison flags and TOP bits.
-    constexpr Gp Control = w26;    ///< Guest precision and rounding control.
-    constexpr Gp Auxiliary = w27;  ///< Bit 4 holds the auxiliary carry between observers.
-    constexpr Gp FlagResult = w28; ///< W28 for CBZ, XOR of both halves for sign and byte parity.
-    constexpr Gp Target = w17;     ///< Guest destination of a return or indirect transfer.
-    constexpr Gp ESP = w4;         ///< Guest stack offset. SP always belongs to the host.
-
-    /// TEST and logical operations clear these together. Keeping the mask above
-    /// Written leaves its low word available as the constant one.
-    constexpr unsigned LogicFlags = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_OF;
+    constexpr Gp Context = x19;           ///< ThreadContext for this invocation.
+    constexpr Gp Base = x20;              ///< Four-gigabyte aligned guest base, zero for identity.
+    constexpr Gp Flags = w21;             ///< Packed EFLAGS at observers, otherwise only non-arithmetic flags.
+    constexpr Gp Pages = x22;             ///< Write mark map.
+    constexpr Gp Written = w23;           ///< Page mark and constant one.
+    constexpr Gp Indirect = x24;          ///< Base of the per-machine indirect branch table.
+    constexpr Gp CV = w26;                ///< Carry and overflow in the NZCV bit positions.
+    constexpr unsigned CarryBit = 29;     ///< Carry in NZCV.
+    constexpr unsigned OverflowBit = 28;  ///< Overflow in NZCV.
+    constexpr Gp Status = w25;            ///< Low half holds x87 status, high half holds x87 control.
+    constexpr unsigned ControlShift = 16; ///< Position of the control word in Status.
+    constexpr Gp Auxiliary = w27;         ///< Bit 4 holds the auxiliary carry between observers.
+    constexpr Gp FlagResult = w28;        ///< W28 for CBZ, XOR of both halves for sign and byte parity.
+    constexpr Gp Target = w17;            ///< Guest destination of a return or indirect transfer.
+    constexpr Gp ESP = w4;                ///< Guest stack offset. SP always belongs to the host.
 
     /// @param offset Byte offset in the current thread.
     /// @return A directly addressable field.
@@ -35,12 +34,16 @@ namespace bjit::translate::aarch64
         return ptr(Context, static_cast<std::int32_t>(offset));
     }
 
-    /// Imports AF and independent ZF, SF and PF values, including combinations that cannot
+    /// Imports packed EFLAGS, including combinations that cannot
     /// result from arithmetic. A clear PF is represented by an odd byte.
     /// @param a Destination assembler. W12 is scratch.
-    inline void LoadResult(Assembler& a)
+    /// @param lowByte SAHF writes only the low byte and preserves overflow.
+    inline void LoadResult(Assembler& a, bool lowByte = false)
     {
         a.mov(Auxiliary, Flags);
+        if (!lowByte)
+            a.ror(CV, Flags, 32 + 11 - OverflowBit);
+        a.bfi(CV, Flags, CarryBit, 1);
         a.ubfx(w12, Flags, 2, 1);
         a.ubfx(FlagResult, Flags, 6, 1);
         // The low word will be !ZF. XOR with PF ^ ZF to recover !PF.
@@ -71,6 +74,9 @@ namespace bjit::translate::aarch64
     /// @param a Destination assembler. W12 and NZCV are scratch.
     inline void PackResult(Assembler& a)
     {
+        a.bfxil(Flags, CV, CarryBit, 1);
+        a.lsr(w12, CV, OverflowBit);
+        a.bfi(Flags, w12, 11, 1);
         a.lsr(w12, Auxiliary, 4);
         a.bfi(Flags, w12, 4, 1);
         PackParity(a, true);

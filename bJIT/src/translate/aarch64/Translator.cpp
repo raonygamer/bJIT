@@ -154,9 +154,8 @@ namespace bjit::translate
                 a.cset(w8, CondCode::kVC);
                 a.lsl(x10, x8, 32);
                 a.csel(FlagResult.x(), x10, x8, CondCode::kEQ);
-                a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                a.lsl(CV, w9, CarryBit);
                 a.mov(Auxiliary, wzr);
-                a.orr(Flags, Flags, w9);
             }
         }
 
@@ -369,7 +368,7 @@ namespace bjit::translate
                     a.bind(exit.Slot);
                     // CMP of equals and TEST yielding zero agree on all six flags.
                     a.mov(FlagResult, wzr);
-                    a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                    a.mov(CV, wzr);
                     a.mov(Auxiliary, wzr);
                     Direct(exit.Address, false);
                 }
@@ -379,13 +378,13 @@ namespace bjit::translate
                     // DEC produced zero from one. Neither AF nor OF is set.
                     a.mov(FlagResult, wzr);
                     a.mov(Auxiliary, wzr);
-                    a.bfc(Flags, 11, 1);
+                    a.bfc(CV, OverflowBit, 1);
                     Direct(exit.Address, false);
                 }
                 for (const auto& exit : testExits)
                 {
                     a.bind(exit.Slot);
-                    a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                    a.mov(CV, wzr);
                     a.mov(Auxiliary, wzr);
                     if (exit.Constant)
                         a.mov(FlagResult, exit.Constant);
@@ -514,7 +513,7 @@ namespace bjit::translate
             {
                 const auto start = Position();
                 // RuleEmitter exposes packed EFLAGS in W21, including at an exit
-                // emitted by the rule. Linked blocks keep ZF, SF and PF in the result.
+                // emitted by the rule. Linked blocks keep arithmetic flags in dedicated registers.
                 PackResult(a);
                 inRule = true;
                 const bool applied = rule.Translate(*this, count);
@@ -1137,7 +1136,7 @@ namespace bjit::translate
                 }
                 if (carry)
                 {
-                    a.and_(w11, Flags, 1);
+                    a.ubfx(w11, CV, CarryBit, 1);
                     if (sub)
                     {
                         a.sub(x10, x10, x11);
@@ -1149,7 +1148,12 @@ namespace bjit::translate
                 }
                 if (!keep && (flagsLive & ZYDIS_CPUFLAG_CF))
                 {
-                    a.bfxil(Flags.x(), x10, bits, 1);
+                    // Align the first bit outside the result with C. The
+                    // instruction defines OF as well, so V need not survive.
+                    if (bits == 32)
+                        a.lsr(CV.x(), x10, 32 - CarryBit);
+                    else
+                        a.lsl(CV, w10, CarryBit - bits);
                 }
                 if (flagsLive & (ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_AF))
                 {
@@ -1170,7 +1174,7 @@ namespace bjit::translate
                             a.bic(w12, w12, w11);
                         }
                         a.lsr(w12, w12, bits - 1);
-                        a.bfi(Flags, w12, 11, 1);
+                        a.bfi(CV, w12, OverflowBit, 1);
                     }
                 }
                 if (bits < 32)
@@ -1187,9 +1191,9 @@ namespace bjit::translate
                 switch (code & 14)
                 {
                 case 0:
-                    return { Flags, 11 };
+                    return { CV, OverflowBit };
                 case 2:
-                    return { Flags, 0 };
+                    return { CV, CarryBit };
                 case 4:
                     a.cmp(FlagResult, 0);
                     a.cset(w12, CondCode::kEQ);
@@ -1197,7 +1201,7 @@ namespace bjit::translate
                 case 6:
                     a.cmp(FlagResult, 0);
                     a.cset(w12, CondCode::kEQ);
-                    a.orr(w12, Flags, w12);
+                    a.orr(w12, w12, CV, lsr(CarryBit));
                     return { w12, 0 };
                 case 8:
                     a.eor(x12, FlagResult.x(), FlagResult.x(), lsr(32));
@@ -1207,7 +1211,7 @@ namespace bjit::translate
                     return { Flags, 2 };
                 default:
                     a.eor(x12, FlagResult.x(), FlagResult.x(), lsl(32));
-                    a.eor(x12, x12, Flags.x(), lsl(52));
+                    a.eor(x12, x12, CV.x(), lsl(63 - OverflowBit));
                     if ((code & 14) == 14)
                     {
                         a.cmp(FlagResult, 0);
@@ -1399,7 +1403,7 @@ namespace bjit::translate
             void ClearLogicFlags()
             {
                 if (flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF))
-                    a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                    a.mov(CV, wzr);
                 if (flagsLive & ZYDIS_CPUFLAG_AF)
                     a.mov(Auxiliary, wzr);
             }
@@ -1530,13 +1534,15 @@ namespace bjit::translate
                     emit(input(src, w9));
                 if (carry)
                 {
-                    a.cset(w12, subtract ? CondCode::kCC : CondCode::kCS);
-                    a.bfi(Flags, w12, 0, 1);
+                    // ADD and SUB define both flags. SUB reports no borrow.
+                    a.mrs(CV.x(), Predicate::SysReg::kNZCV);
+                    if (subtract)
+                        a.eor(CV, CV, 1u << CarryBit);
                 }
-                if (overflow)
+                else if (overflow)
                 {
                     a.cset(w12, CondCode::kVS);
-                    a.bfi(Flags, w12, 11, 1);
+                    a.bfi(CV, w12, OverflowBit, 1);
                 }
                 if (auxiliary && multipleOfFour && subtract)
                     AuxiliaryCarry(result, constant & 15, shift);
@@ -1583,11 +1589,11 @@ namespace bjit::translate
                 else
                 {
                     // CF is unchanged. AF is the same borrow out of bit 3.
-                    a.sbfx(result, Flags, 0, 1);
+                    a.sbfx(result, CV, CarryBit, 1);
                     if (flagsLive & ZYDIS_CPUFLAG_AF)
                         a.mov(Auxiliary, result);
                     if (flagsLive & ZYDIS_CPUFLAG_OF)
-                        a.bfc(Flags, 11, 1);
+                        a.bfc(CV, OverflowBit, 1);
                     ResultFlags(result, 32);
                 }
                 Write(dst, result);
@@ -1749,12 +1755,12 @@ namespace bjit::translate
                         const bool carry = op == ZYDIS_MNEMONIC_ADC || op == ZYDIS_MNEMONIC_SBB;
                         if (carry)
                         {
-                            a.mov(w16, Flags);
+                            a.mov(w16, CV);
                         }
                         a.bind(retry);
                         if (carry)
                         {
-                            a.mov(Flags, w16);
+                            a.mov(CV, w16);
                         }
                         if (bits == 8)
                         {
@@ -1840,7 +1846,7 @@ namespace bjit::translate
                 case ZYDIS_MNEMONIC_BTC:
                     a.and_(w11, right, bits - 1);
                     a.lsr(w12, left, w11);
-                    a.bfi(Flags, w12, 0, 1);
+                    a.bfi(CV, w12, CarryBit, 1);
                     a.lsl(w11, Written, w11);
                     if (op == ZYDIS_MNEMONIC_BTS)
                     {
@@ -1915,16 +1921,19 @@ namespace bjit::translate
                 const auto input = copySource ? w(*copySource) : value;
                 const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
                 if ((flagsLive & ZYDIS_CPUFLAG_CF) || (overflow && left))
-                    a.bfxil(Flags, input, left ? 32 - count : count - 1, 1);
+                {
+                    const unsigned bit = left ? 32 - count : count - 1;
+                    a.ror(CV, input, (32 + bit - CarryBit) & 31);
+                }
                 if (overflow && !left && !rotate)
                 {
                     // SAR retains the sign. SHR clears it.
                     if (op == ZYDIS_MNEMONIC_SAR)
-                        a.bfc(Flags, 11, 1);
+                        a.bfc(CV, OverflowBit, 1);
                     else
                     {
                         a.lsr(w12, input, 31);
-                        a.bfi(Flags, w12, 11, 1);
+                        a.bfi(CV, w12, OverflowBit, 1);
                     }
                 }
                 if (rotate)
@@ -1938,13 +1947,16 @@ namespace bjit::translate
                 if (overflow && (left || rotate))
                 {
                     if (left)
-                        a.eor(w12, Flags, value, lsr(31));
+                    {
+                        a.lsr(w12, CV, CarryBit);
+                        a.eor(w12, w12, value, lsr(31));
+                    }
                     else
                     {
                         a.eor(w12, value, value, lsl(1));
                         a.lsr(w12, w12, 31);
                     }
-                    a.bfi(Flags, w12, 11, 1);
+                    a.bfi(CV, w12, OverflowBit, 1);
                 }
                 if (!rotate)
                     ResultFlags(value, 32);
@@ -1995,12 +2007,12 @@ namespace bjit::translate
                         a.cbz(w9, done);
                         a.lsl(x10, reg.x(), x9);
                         if (flagsLive & ZYDIS_CPUFLAG_CF)
-                            a.bfxil(Flags.x(), x10, 32, 1);
+                            a.lsr(CV.x(), x10, 32 - CarryBit);
                         if (flagsLive & ZYDIS_CPUFLAG_OF)
                         {
                             a.eor(x11, x10, x10, lsr(1));
                             a.lsr(w11, w11, 31);
-                            a.bfi(Flags, w11, 11, 1);
+                            a.bfi(CV, w11, OverflowBit, 1);
                         }
                         a.mov(reg, w10);
                         ResultFlags(reg, 32);
@@ -2030,7 +2042,8 @@ namespace bjit::translate
                     a.mov(w10, value);
                     if (through)
                     {
-                        a.bfi(x10, Flags.x(), bits, 1);
+                        a.lsr(w12, CV, CarryBit);
+                        a.bfi(x10, x12, bits, 1);
                     }
                     a.lsl(x12, x10, left ? x9 : x11);
                     a.lsr(x10, x10, left ? x11 : x9);
@@ -2075,7 +2088,7 @@ namespace bjit::translate
                     }
                     a.mov(w11, w12);
                 }
-                a.bfi(Flags, w11, 0, 1);
+                a.bfi(CV, w11, CarryBit, 1);
                 a.lsr(w12, w10, bits - 1);
                 if (left)
                 {
@@ -2089,7 +2102,7 @@ namespace bjit::translate
                 {
                     a.eor(w12, w12, value, lsr(bits - 1));
                 }
-                a.bfi(Flags, w12, 11, 1);
+                a.bfi(CV, w12, OverflowBit, 1);
                 if (bits < 32)
                 {
                     a.ubfx(w10, w10, 0, bits);
@@ -2249,13 +2262,7 @@ namespace bjit::translate
                         CheckNarrow(bits, sign);
                 }
                 if (flags)
-                {
-                    a.cset(w12, CondCode::kNE);
-                    if (flagsLive & ZYDIS_CPUFLAG_CF)
-                        a.bfi(Flags, w12, 0, 1);
-                    if (flagsLive & ZYDIS_CPUFLAG_OF)
-                        a.bfi(Flags, w12, 11, 1);
-                }
+                    a.csetm(CV, CondCode::kNE);
                 if (count != 1)
                     Write(args[0], w10);
                 else if (bits == 32)
@@ -2852,13 +2859,13 @@ namespace bjit::translate
                 return;
             }
             case ZYDIS_MNEMONIC_CLC:
-                a.bfc(Flags, 0, 1);
+                a.bfc(CV, CarryBit, 1);
                 return;
             case ZYDIS_MNEMONIC_STC:
-                a.orr(Flags, Flags, 1);
+                a.orr(CV, CV, 1u << CarryBit);
                 return;
             case ZYDIS_MNEMONIC_CMC:
-                a.eor(Flags, Flags, 1);
+                a.eor(CV, CV, 1u << CarryBit);
                 return;
             case ZYDIS_MNEMONIC_CLD:
                 a.bfc(Flags, 10, 1);
@@ -2887,7 +2894,7 @@ namespace bjit::translate
                 a.and_(w8, w8, w0, lsr(8));
                 a.orr(w8, w8, 2);
                 a.bfi(Flags, w8, 0, 8);
-                LoadResult(a);
+                LoadResult(a, true);
                 return;
             case ZYDIS_MNEMONIC_PUSHFD:
                 PackResult(a);
@@ -4572,7 +4579,7 @@ namespace bjit::translate
         // result with its stored float. See FloatingPointTest::X87Precision.
         // Round the significand to nearest-even without narrowing the exponent.
         const Label done = a.new_label();
-        a.tst(Control, 0x300);
+        a.tst(Status, 0x300u << ControlShift);
         a.b_ne(done);
         a.fmov(x8, value);
         a.ubfx(x9, x8, 52, 11);
@@ -4591,7 +4598,7 @@ namespace bjit::translate
     {
         const Label done = a.new_label();
         const Label directed = a.new_label();
-        a.ubfx(w8, Control, 10, 2);
+        a.ubfx(w8, Status, ControlShift + 10, 2);
         a.cbnz(w8, directed);
         a.frintn(d29, value);
         a.b(done);
@@ -4702,8 +4709,9 @@ namespace bjit::translate
         Memory(memory);
         if (op == ZYDIS_MNEMONIC_FRSTOR || op == ZYDIS_MNEMONIC_FLDENV)
         {
-            a.ldrh(Control, ptr(x13));
+            a.ldrh(w8, ptr(x13));
             a.ldrh(Status, ptr(x13, 4));
+            a.bfi(Status, w8, ControlShift, 16);
             if (op == ZYDIS_MNEMONIC_FRSTOR)
             {
                 for (unsigned i = 0; i < 8; ++i)
@@ -4713,8 +4721,9 @@ namespace bjit::translate
             }
             return;
         }
-        a.str(Control, ptr(x13));
-        a.str(Status, ptr(x13, 4));
+        a.lsr(w8, Status, ControlShift);
+        a.uxth(w9, Status);
+        a.stp(w8, w9, ptr(x13));
         a.stp(xzr, xzr, ptr(x13, 8));
         a.str(wzr, ptr(x13, 24));
         if (op == ZYDIS_MNEMONIC_FNSAVE)
@@ -4723,8 +4732,7 @@ namespace bjit::translate
             {
                 StoreReal(a, fp[i], 28 + i * 10);
             }
-            a.mov(Control, 0x37f);
-            a.mov(Status, 0);
+            a.mov(Status, 0x37fu << ControlShift);
         }
         Mark(memory);
     }
@@ -4783,17 +4791,18 @@ namespace bjit::translate
             Write(first, Status);
             return true;
         case ZYDIS_MNEMONIC_FNSTCW:
-            Write(first, Control);
+            a.lsr(w8, Status, ControlShift);
+            Write(first, w8);
             return true;
         case ZYDIS_MNEMONIC_FLDCW:
-            a.ldrh(Control, Memory(first));
-            a.and_(Control, Control, 0x1fff);
-            a.bfc(Control, 7, 1);
-            a.orr(Control, Control, 64);
+            a.ldrh(w8, Memory(first));
+            a.and_(w8, w8, 0x1fff);
+            a.bfc(w8, 7, 1);
+            a.orr(w8, w8, 64);
+            a.bfi(Status, w8, ControlShift, 16);
             return true;
         case ZYDIS_MNEMONIC_FNINIT:
-            a.mov(Control, 0x37f);
-            a.mov(Status, 0);
+            a.mov(Status, 0x37fu << ControlShift);
             depthChange = 0;
             return true;
         case ZYDIS_MNEMONIC_FFREEP:

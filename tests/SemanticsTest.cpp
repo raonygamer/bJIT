@@ -1352,6 +1352,23 @@ namespace bjit::tests
                     a.bind(taken);
                 }, { { value, value == 5 ? 1u : 0u, 0, 0 }, 0, Carry | 0x800, 0 });
             }
+            Expect("sahf replaces carry and preserves overflow", { 0x1100, 0x7fffffff, 0, 0 }, 0, [](A& a)
+            {
+                a.add(x86::ebx, 1);
+                a.sahf();
+                a.seto(x86::cl);
+                a.setb(x86::dl);
+            }, { { 0x1100, 0x80000000, 1, 1 }, 0x811, AllFlags | 16 });
+            Expect("popfd restores overflow and clears carry", { 0x80000000, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.sub(x86::eax, 1);
+                a.pushfd();
+                a.xor_(x86::ebx, x86::ebx);
+                a.stc();
+                a.popfd();
+                a.seto(x86::cl);
+                a.setb(x86::dl);
+            }, { { 0x7fffffff, 0, 1, 0 }, 0x814, AllFlags | 16 });
             Expect("lahf and sahf", { 0xC500, 0, 0, 0 }, 0, [](A& a)
             {
                 a.sahf();

@@ -48,14 +48,16 @@ namespace bjit::execute
                     a.ldr(Flags, Field(offsetof(ThreadContext, EFLAGS)));
                     LoadResult(a);
                 }
-                a.ldrh(Control, Field(offsetof(ThreadContext, FPUControl)));
+                a.ldrh(w12, Field(offsetof(ThreadContext, FPUControl)));
                 a.ldrh(Status, Field(offsetof(ThreadContext, FPUStatus)));
+                a.bfi(Status, w12, ControlShift, 16);
             }
             else
             {
                 PackResult(a);
                 a.str(Flags, Field(offsetof(ThreadContext, EFLAGS)));
-                a.strh(Control, Field(offsetof(ThreadContext, FPUControl)));
+                a.lsr(w12, Status, ControlShift);
+                a.strh(w12, Field(offsetof(ThreadContext, FPUControl)));
                 a.strh(Status, Field(offsetof(ThreadContext, FPUStatus)));
             }
         }
@@ -101,7 +103,7 @@ namespace bjit::execute
         a.mov(Context, x0);
         a.mov(Base, guestBase);
         a.mov(Pages, reinterpret_cast<std::uintptr_t>(guest::WriteMarks::Marks.Pages));
-        a.mov(Written.x(), (std::uint64_t(LogicFlags) << 32) | guest::WriteMarks::Written);
+        a.mov(Written, guest::WriteMarks::Written);
         a.ldr(Indirect, Field(offsetof(ThreadContext, IndirectTable)));
         a.mov(x16, sp);
         a.str(x16, Field(offsetof(ThreadContext, HostRSP)));
