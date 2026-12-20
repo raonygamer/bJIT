@@ -53,6 +53,7 @@ namespace bjit::benchmarks
         guest::Address ByteScan = 0;         ///< Read bytes through a zero terminator.
         guest::Address Divide = 0;           ///< Unsigned quotient and remainder.
         guest::Address SignedDivide = 0;     ///< Signed quotient and remainder.
+        guest::Address CopyArithmetic = 0;   ///< Copies feeding a product, increment and negation.
         guest::Address WideMultiply = 0;     ///< Both halves of a dword product.
         guest::Address LiveCompare = 0;      ///< Compare used again after a conditional jump.
         guest::Address Select = 0;           ///< Clamp against a stack limit and count values below it.

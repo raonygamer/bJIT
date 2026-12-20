@@ -832,6 +832,18 @@ namespace bjit::benchmarks
         };
         divide(program.Divide, false);
         divide(program.SignedDivide, true);
+        named.push_back({ &program.CopyArithmetic, generator.Kernel([&]
+        {
+            a.mov(x86::edx, x86::ecx);
+            a.imul(x86::edx, x86::edx, 112);
+            a.mov(x86::esi, x86::edx);
+            a.inc(x86::esi);
+            a.mov(x86::edi, x86::ecx);
+            a.neg(x86::edi);
+            a.add(x86::ebx, x86::edx);
+            a.xor_(x86::ebx, x86::esi);
+            a.add(x86::ebx, x86::edi);
+        }) });
         named.push_back({ &program.WideMultiply, generator.Kernel([&]
         {
             a.mov(x86::eax, x86::ecx);

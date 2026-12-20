@@ -419,6 +419,38 @@ namespace bjit::tests
             }, { { Buffer, Buffer ^ 0xab, 0, 0 }, 0, AllFlags, 0xab });
         });
 
+        const TestCase CopiedOperands("Three-operand arithmetic reads the source of the register copy", []
+        {
+            Expect("negate copy", { 4, 0x80000000, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::eax, x86::ebx);
+                a.neg(x86::eax);
+            }, { { 0x80000000, 0x80000000, 0, 0 }, 0x885, AllFlags | 0x10 });
+            Expect("increment copy with carry", { 0, 0x7fffffff, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.mov(x86::eax, x86::ebx);
+                a.inc(x86::eax);
+            }, { { 0x80000000, 0x7fffffff, 0, 0 }, 0x895, AllFlags | 0x10 });
+            Expect("complement copy", { 7, 0x12345678, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::eax, x86::ebx);
+                a.not_(x86::eax);
+            }, { { 0xedcba987, 0x12345678, 0, 0 }, 0, 0 });
+            Expect("multiply copy with overflow", { 3, 0x40000000, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::eax, x86::ebx);
+                a.imul(x86::eax, x86::eax, 3);
+            }, { { 0xc0000000, 0x40000000, 0, 0 }, CarryOverflow, CarryOverflow });
+            Expect("multiply copy and add source", { 2, 5, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::eax, x86::ebx);
+                a.imul(x86::eax, x86::eax, 7);
+                a.add(x86::eax, x86::ebx);
+                a.test(x86::eax, x86::eax);
+            }, { { 40, 5, 0, 0 }, 4, AllFlags });
+        });
+
         const TestCase MultiplyAdd("Products feed additions with register aliases and carry", []
         {
             Expect("multiply memory then add", { 0xfffffffe, 9, 0, 0 }, 5, [](A& a)

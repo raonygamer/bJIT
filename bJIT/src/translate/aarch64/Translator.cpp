@@ -1556,7 +1556,7 @@ namespace bjit::translate
                 Gp left = wzr;
                 if (shifted)
                     left = Register(src.reg.value);
-                else if (!resume && copySource)
+                else if (!resume && copySource && !negate)
                     left = w(*copySource);
                 else if (!negate)
                     left = store ? w8 : input(dst, w8);
@@ -1604,7 +1604,7 @@ namespace bjit::translate
                 else if (immediate)
                     emit(reverse ? 0u - constant : constant);
                 else if (negate)
-                    emit(store ? w8 : result);
+                    emit(copySource ? w(*copySource) : (store ? w8 : result));
                 else if (shift && src.type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
                 {
                     // The shifted register form of SUBS aligns the second
@@ -1876,7 +1876,7 @@ namespace bjit::translate
                 {
                     const auto reg = Register(dst.reg.value);
                     if (bits == 32)
-                        a.mvn(reg, reg);
+                        a.mvn(reg, copySource ? w(*copySource) : reg);
                     else
                         a.eor(reg, reg, ((1u << bits) - 1) << ShiftOf(dst.reg.value));
                     return;
@@ -2491,7 +2491,7 @@ namespace bjit::translate
                 const unsigned bits = args[0].size;
                 const bool sign = op == ZYDIS_MNEMONIC_IMUL || op == ZYDIS_MNEMONIC_IDIV;
                 const unsigned count = decoded[index].Instruction.operand_count_visible;
-                const Gp first = count == 1 ? w0 : Read(args[count - 2], w8);
+                const Gp first = copySource ? w(*copySource) : (count == 1 ? w0 : Read(args[count - 2], w8));
                 const Gp second = Read(args[count - 1], w9);
                 if (op == ZYDIS_MNEMONIC_DIV || op == ZYDIS_MNEMONIC_IDIV)
                 {
@@ -3474,6 +3474,17 @@ namespace bjit::translate
 
             switch (next.Instruction.mnemonic)
             {
+            case ZYDIS_MNEMONIC_INC:
+            case ZYDIS_MNEMONIC_DEC:
+            case ZYDIS_MNEMONIC_NEG:
+            case ZYDIS_MNEMONIC_NOT:
+                break;
+            case ZYDIS_MNEMONIC_IMUL:
+                // Only the immediate form with the copy as its multiplicand.
+                // One-operand IMUL implicitly reads EAX and overwrites EDX.
+                if (next.Instruction.operand_count_visible != 3 || right.type != ZYDIS_OPERAND_TYPE_REGISTER || right.reg.value != dst.reg.value)
+                    return std::nullopt;
+                break;
             case ZYDIS_MNEMONIC_SHL:
             case ZYDIS_MNEMONIC_SHR:
             case ZYDIS_MNEMONIC_SAR:

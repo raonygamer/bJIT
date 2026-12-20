@@ -290,6 +290,11 @@ namespace bjit::benchmarks
                 const auto divisor = static_cast<std::int32_t>(edi);
                 ebx = (ebx + value / divisor) ^ (value % divisor);
             }) },
+                { "copy arithmetic", &Program::CopyArithmetic, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto product = ecx * 112;
+                ebx = ((ebx + product) ^ (product + 1)) - ecx;
+            }) },
                 { "product wide mul", &Program::WideMultiply, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto product = std::uint64_t(ecx) * edi;
