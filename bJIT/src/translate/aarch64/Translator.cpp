@@ -4316,7 +4316,16 @@ namespace bjit::translate
                 // EMMS does not modify the MMX data registers. The return
                 // value is still in the stored lane after leaving MMX mode.
                 const auto& prev = decoded[index - 1];
-                if (index == scalarStore || (prev.Instruction.mnemonic == ZYDIS_MNEMONIC_EMMS && !prev.IsBarrier() && !prev.Ruled))
+                if (index == scalarStore)
+                    return storedLane;
+                if (prev.IsBarrier() || prev.Ruled)
+                    return std::nullopt;
+                if (prev.Instruction.mnemonic == ZYDIS_MNEMONIC_EMMS)
+                    return storedLane;
+                // A comparison often loads its other operand between FSTP
+                // and COMISS. MOVSS writes only its XMM destination.
+                if (load.size == 32 && prev.Instruction.mnemonic == ZYDIS_MNEMONIC_MOVSS &&
+                    prev.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && VectorRegister(prev.Operands[0]).id() != storedLane.id())
                     return storedLane;
             }
             // The compiler schedules the LEA immediately before or after the store.

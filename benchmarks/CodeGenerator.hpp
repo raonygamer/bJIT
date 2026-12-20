@@ -116,6 +116,7 @@ namespace bjit::benchmarks
         guest::Address FloatParity = 0;      ///< Floating equality through LAHF and TEST AH.
         guest::Address ScheduledBounds = 0;  ///< SSE comparisons separated from jumps by moves.
         guest::Address Bounds = 0;           ///< Six early exits testing three scalar coordinates.
+        guest::Address AbsoluteBound = 0;    ///< Compare an x87 magnitude against a scalar bound.
         guest::Address StackReturn = 0;      ///< Transfer a scalar directly through ESP.
         guest::Address FloatCall = 0;        ///< Consume a callee's ST(0) return in SSE.
         guest::Address ScalarReturn = 0;     ///< Round-trip an SSE scalar through a float return slot.

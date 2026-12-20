@@ -470,6 +470,23 @@ namespace bjit::tests
 
         const TestCase ScalarStores("Adjacent scalar stores retain address order and forward the last lane", []
         {
+            Expect("an intervening scalar load can replace the source lane", { Bits(-3.f), Bits(5.f) }, [](A& a)
+            {
+                a.sub(x86::esp, 4);
+                a.movss(x86::xmm0, In(0));
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                a.fld(x86::dword_ptr(x86::esp));
+                a.fabs();
+                a.fstp(x86::dword_ptr(x86::esp));
+                a.movss(x86::xmm0, In(1));
+                a.subss(x86::xmm0, x86::dword_ptr(x86::esp));
+                a.movss(Out(0), x86::xmm0);
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                a.movss(x86::xmm0, In(1));
+                a.subss(x86::xmm0, x86::dword_ptr(x86::esp));
+                a.movss(Out(1), x86::xmm0);
+                a.add(x86::esp, 4);
+            }, { Bits(2.f), Bits(3.f) });
             Expect("stack store pairs", { 1, 2, 3 }, [](A& a)
             {
                 a.movss(x86::xmm0, In(0));
