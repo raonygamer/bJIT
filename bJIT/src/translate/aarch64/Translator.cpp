@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <bitset>
 #include <format>
 #include <limits>
 #include <numbers>
@@ -1789,6 +1790,17 @@ namespace bjit::translate
             bool Floating();
             /// @return True if this was a supported packed or scalar vector operation.
             bool Vector();
+
+            std::bitset<Translator::MaxBlockInstructions> singleSource; ///< SHUFPS reads a forwarded register copy.
+
+            /// @return Whether a following shuffle can read this move's source directly.
+            bool ForwardShuffle();
+
+            /// Permute four dwords from one source.
+            /// @param out Destination vector, possibly also the input.
+            /// @param in Source vector.
+            /// @param mask Four little-endian pairs of lane indices.
+            void Shuffle(Vec out, Vec in, std::uint8_t mask);
             /// @param op Packed integer instruction.
             /// @param out Destination NEON register.
             /// @param in Source register.
@@ -2431,6 +2443,63 @@ namespace bjit::translate
         return false;
     }
 
+    bool BlockBuilder::ForwardShuffle()
+    {
+        if (!block.T2 || block.Debug)
+            return false;
+        const auto dst = decoded[index].Operands[0].reg.value;
+        const auto src = decoded[index].Operands[1].reg.value;
+        // Dot products often schedule another copy or a scalar add between
+        // the copy and the shuffle. Do not cross observers or memory accesses.
+        for (auto i = index + 1; i < decoded.size() && i <= index + 3; ++i)
+        {
+            const auto& next = decoded[i];
+            const auto op = next.Instruction.mnemonic;
+            const auto& left = next.Operands[0];
+            const auto& right = next.Operands[1];
+            if (next.Ruled || next.IsBarrier() || left.type != ZYDIS_OPERAND_TYPE_REGISTER || right.type != ZYDIS_OPERAND_TYPE_REGISTER)
+                break;
+            if (op == ZYDIS_MNEMONIC_SHUFPS && left.reg.value == dst && right.reg.value == src)
+            {
+                singleSource.set(i);
+                return true;
+            }
+            if (op != ZYDIS_MNEMONIC_MOVAPS && op != ZYDIS_MNEMONIC_MOVUPS && op != ZYDIS_MNEMONIC_ADDSS && op != ZYDIS_MNEMONIC_SHUFPS)
+                break;
+            if (left.reg.value == dst || left.reg.value == src || right.reg.value == dst)
+                break;
+        }
+        return false;
+    }
+
+    void BlockBuilder::Shuffle(Vec out, Vec in, std::uint8_t mask)
+    {
+        if (mask % 0x55 == 0)
+            a.dup(out.s4(), in.s(mask & 3));
+        else if (mask == 0xE4)
+        {
+            if (out.id() != in.id())
+                a.mov(out.b16(), in.b16());
+        }
+        else if (mask == 0x39 || mask == 0x4E || mask == 0x93 || mask == 0x09 || mask == 0x42)
+        {
+            a.ext(out.b16(), in.b16(), in.b16(), 4 * (mask & 3));
+            // These two reductions repeat lane zero after the rotation.
+            if (mask == 0x09)
+                a.ins(out.s(2), out.s(3));
+            if (mask == 0x42)
+                a.ins(out.s(1), out.s(2));
+        }
+        else
+        {
+            std::array<std::byte, 16> indices;
+            for (unsigned i = 0; i < indices.size(); ++i)
+                indices[i] = std::byte(4 * ((mask >> (2 * (i / 4))) & 3) + i % 4);
+            a.ldr(q29, AddConstant(indices, 16));
+            a.tbl(out.b16(), in.b16(), v29.b16());
+        }
+    }
+
     bool BlockBuilder::Vector()
     {
         const auto& ins = decoded[index];
@@ -2525,7 +2594,7 @@ namespace bjit::translate
             {
                 a.fmov(out.d(), in.d());
             }
-            else
+            else if (out.id() != in.id() && !ForwardShuffle())
             {
                 a.mov(out.b16(), in.b16());
             }
@@ -2747,13 +2816,9 @@ namespace bjit::translate
                 }
                 a.fmov(out.d(), d29);
             }
-            else if ((op == ZYDIS_MNEMONIC_PSHUFD || out.id() == in.id()) && imm8 % 0x55 == 0)
+            else if (op == ZYDIS_MNEMONIC_PSHUFD || out.id() == in.id() || singleSource[index])
             {
-                a.dup(out.s4(), in.s(imm8 & 3));
-            }
-            else if ((op == ZYDIS_MNEMONIC_PSHUFD || out.id() == in.id()) && (imm8 == 0x39 || imm8 == 0x4E || imm8 == 0x93))
-            {
-                a.ext(out.b16(), in.b16(), in.b16(), 4 * (imm8 & 3));
+                Shuffle(out, in, imm8);
             }
             else
             {

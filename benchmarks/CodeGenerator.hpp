@@ -37,6 +37,7 @@ namespace bjit::benchmarks
         guest::Address UnalignedStore = 0;   ///< A tracked MOVUPS store at the same address.
         guest::Address StackReload = 0;      ///< A round trip through an aligned stack slot.
         guest::Address SSE = 0;              ///< A micro kernel: scalar single-precision multiply and add.
+        guest::Address LengthSquared = 0;    ///< Three squares summed with SSE1 shuffles.
         guest::Address Bounds = 0;           ///< Six early exits testing three scalar coordinates.
         guest::Address X87 = 0;              ///< A micro kernel: fild, fmul, fistp through the stack.
 

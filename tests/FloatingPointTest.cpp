@@ -329,6 +329,44 @@ namespace bjit::tests
             }, { 2, 3, 4, 1, 3, 3, 6, 6, 7, 7, 7, 7 });
         });
 
+        const TestCase ShuffleMasks("All SHUFPS lane orders work from a copied or aliased source", []
+        {
+            for (int base = 0; base < 256; base += 8)
+            {
+                std::vector<std::uint32_t> expected;
+                for (int mask = base; mask < base + 8; ++mask)
+                    for (int shift = 0; shift < 8; shift += 2)
+                        expected.push_back(1 + ((mask >> shift) & 3));
+                Expect("shuffle masks", { 1, 2, 3, 4 }, [base](A& a)
+                {
+                    a.movups(x86::xmm0, In(0, 16));
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        a.movaps(x86::xmm1, x86::xmm0);
+                        a.shufps(x86::xmm1, x86::xmm0, base + i);
+                        a.movups(Out(i * 4, 16), x86::xmm1);
+                    }
+                }, expected);
+            }
+            Expect("interleaved shuffle copies", { 1, 2, 3, 4, 5, 6, 7, 8 }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.movaps(x86::xmm1, x86::xmm0);
+                a.movaps(x86::xmm2, x86::xmm0);
+                a.shufps(x86::xmm1, x86::xmm0, 0x42);
+                a.shufps(x86::xmm2, x86::xmm0, 0x09);
+                a.movups(Out(0, 16), x86::xmm1);
+                a.movups(Out(4, 16), x86::xmm2);
+                a.movups(x86::xmm3, In(4, 16));
+                a.movaps(x86::xmm1, x86::xmm0);
+                a.movaps(x86::xmm0, x86::xmm3);
+                a.shufps(x86::xmm1, x86::xmm0, 0x39);
+                a.movups(Out(8, 16), x86::xmm1);
+                a.shufps(x86::xmm0, x86::xmm0, 0xD2);
+                a.movups(Out(12, 16), x86::xmm0);
+            }, { 3, 1, 1, 2, 2, 3, 1, 1, 2, 3, 8, 5, 7, 5, 6, 8 });
+        });
+
         const TestCase LogicCompare("SSE logic, MIN, MAX, CMP and MOVMSKPS leave i386 results, NaN as the i386 takes it", []
         {
             Expect("logic", { Bits(1.0f), Bits(-0.0f), Bits(NaN), Bits(5.0f), Bits(2.0f), Bits(0.0f), Bits(3.0f), Bits(NaN) }, [](A& a)

@@ -646,6 +646,25 @@ namespace bjit::benchmarks
             a.cvttss2si(x86::edx, x86::xmm0);
             a.add(x86::ebx, x86::edx);
         }) });
+        named.push_back({ &program.LengthSquared, generator.Kernel([&]
+        {
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 1023);
+            a.cvtsi2ss(x86::xmm0, x86::edx);
+            a.inc(x86::edx);
+            a.cvtsi2ss(x86::xmm1, x86::edx);
+            a.unpcklps(x86::xmm0, x86::xmm1);
+            a.movlhps(x86::xmm0, x86::xmm1);
+            a.mulps(x86::xmm0, x86::xmm0);
+            a.movaps(x86::xmm1, x86::xmm0);
+            a.shufps(x86::xmm1, x86::xmm0, 0x39);
+            a.movaps(x86::xmm2, x86::xmm1);
+            a.addss(x86::xmm0, x86::xmm1);
+            a.shufps(x86::xmm2, x86::xmm1, 0x39);
+            a.addss(x86::xmm0, x86::xmm2);
+            a.cvttss2si(x86::edx, x86::xmm0);
+            a.add(x86::ebx, x86::edx);
+        }) });
         named.push_back({ &program.Bounds, generator.Kernel([&]
         {
             const Label outside = a.new_label();
