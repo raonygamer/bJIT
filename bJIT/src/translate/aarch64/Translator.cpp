@@ -17,6 +17,7 @@
 #include <bitset>
 #include <format>
 #include <limits>
+#include <memory_resource>
 #include <numbers>
 
 namespace bjit::translate
@@ -305,7 +306,7 @@ namespace bjit::translate
             Mem AddConstant(std::span<const std::byte> bytes, std::uint32_t alignment) override
             {
                 const Label data = a.new_label();
-                literals.push_back({ data, alignment, { bytes.begin(), bytes.end() } });
+                literals.push_back({ data, alignment, { bytes.begin(), bytes.end(), &temporary } });
                 return ptr(data);
             }
 
@@ -591,9 +592,9 @@ namespace bjit::translate
             /// A rule's constant pool entry.
             struct Literal
             {
-                Label At;                     ///< Address in the data tail.
-                unsigned Alignment;           ///< Required byte alignment.
-                std::vector<std::byte> Bytes; ///< Owned constant data.
+                Label At;                          ///< Address in the data tail.
+                unsigned Alignment;                ///< Required byte alignment.
+                std::pmr::vector<std::byte> Bytes; ///< Owned constant data.
             };
 
             Assembler& a;                                ///< A64 instruction stream.
@@ -634,21 +635,26 @@ namespace bjit::translate
             ByteAction vectorScan = ByteAction::None;    ///< Check a vector before advancing a byte scan.
             bool saveResult = false;                     ///< The result must survive guest moves.
             unsigned comparisonWidth = 0;                ///< TEST operand width.
-            std::vector<CompareExit> compareExits;       ///< Signed and unsigned integer exits.
-            std::vector<TestExit> testExits;             ///< TEST exits needing the result.
-            Gp comparison;                               ///< Integer result consumed by an adjacent JZ.
-            std::vector<Link> decrementExits;            ///< Zero exits that preserve carry.
-            std::vector<Link> equalExits;                ///< Taken paths that need the flags for equality.
-            std::vector<Link> floatExits;                ///< Taken paths that need FCMP converted.
-            std::vector<Link> divideFaults;              ///< Divide errors before writing either guest result.
-            std::vector<Link> links;                     ///< Direct exits.
-            Label returnMiss;                            ///< Shared by invalidated and mismatched return addresses.
-            std::vector<Check> checks;                   ///< Return address literals.
-            std::vector<Literal> literals;               ///< Rule data.
-            int pending = 0;                             ///< Deferred ESP displacement.
-            unsigned moves = 0;                          ///< Operations in the current stack run.
-            guest::Address firstMove = 0;                ///< First merged adjustment.
-            guest::Address lastMove = 0;                 ///< Last merged adjustment.
+            // Most blocks need only a few exits and constants. Recycle
+            // their temporary storage together once Finish emits the tail.
+            std::byte inlineStorage[512];                                                          ///< Inline space for the common case.
+            std::pmr::monotonic_buffer_resource temporary{ inlineStorage, sizeof(inlineStorage) }; ///< Block-local storage.
+
+            std::pmr::vector<CompareExit> compareExits{ &temporary }; ///< Signed and unsigned integer exits.
+            std::pmr::vector<TestExit> testExits{ &temporary };       ///< TEST exits needing the result.
+            Gp comparison;                                            ///< Integer result consumed by an adjacent JZ.
+            std::pmr::vector<Link> decrementExits{ &temporary };      ///< Zero exits that preserve carry.
+            std::pmr::vector<Link> equalExits{ &temporary };          ///< Taken paths that need the flags for equality.
+            std::pmr::vector<Link> floatExits{ &temporary };          ///< Taken paths that need FCMP converted.
+            std::pmr::vector<Link> divideFaults{ &temporary };        ///< Divide errors before writing either guest result.
+            std::pmr::vector<Link> links{ &temporary };               ///< Direct exits.
+            Label returnMiss;                                         ///< Shared by invalidated and mismatched return addresses.
+            std::pmr::vector<Check> checks{ &temporary };             ///< Return address literals.
+            std::pmr::vector<Literal> literals{ &temporary };         ///< Rule data.
+            int pending = 0;                                          ///< Deferred ESP displacement.
+            unsigned moves = 0;                                       ///< Operations in the current stack run.
+            guest::Address firstMove = 0;                             ///< First merged adjustment.
+            guest::Address lastMove = 0;                              ///< Last merged adjustment.
 
             /// @param part Change to record for the current instruction.
             void Annotate(TranslationStage part)
