@@ -646,6 +646,23 @@ namespace bjit::tests
             }, { { 0x12340100, 1, 0, 0 }, 0x44, AllFlags });
         });
 
+        const TestCase TestSelect("Zero selections use the tested byte and preserve other register bytes", []
+        {
+            const auto select = [](A& a)
+            {
+                a.test(x86::ah, 0x44);
+                a.setnz(x86::bh);
+                a.test(x86::al, x86::al);
+                a.cmovz(x86::ecx, x86::edx);
+                a.test(x86::byte_ptr(Buffer), 0x81);
+                a.setz(x86::dl);
+                a.movzx(x86::edx, x86::dl);
+                a.or_(x86::eax, x86::eax);
+            };
+            Expect("upper mask and zero low byte", { 0x4000, 0xffff, 3, 7 }, 1, select, { { 0x4000, 0x1ff, 7, 0 }, 4, AllFlags, 1 });
+            Expect("clear mask and nonzero low byte", { 0x1004, 0xffff, 3, 7 }, 2, select, { { 0x1004, 0xff, 3, 1 }, 0, AllFlags, 2 });
+        });
+
         const TestCase SignedTests("TEST guards preserve their result across moves and clear carry", []
         {
             const auto guards = [](A& a)

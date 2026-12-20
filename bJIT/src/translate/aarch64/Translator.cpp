@@ -1139,6 +1139,12 @@ namespace bjit::translate
             /// @return A zero or one in W12.
             Gp Condition(unsigned code)
             {
+                if ((code & 14) == 4)
+                {
+                    a.cmp(FlagResult, 0);
+                    a.cset(w12, code & 1 ? CondCode::kNE : CondCode::kEQ);
+                    return w12;
+                }
                 const auto [value, bit] = ConditionBit(code);
                 a.ubfx(bit >= 32 ? x12 : w12, value, bit, 1);
                 if (code & 1)
@@ -1458,13 +1464,21 @@ namespace bjit::translate
                     BorrowMask(dst);
                     return;
                 }
-                if (loopCondition && op == ZYDIS_MNEMONIC_TEST)
+                if ((loopCondition || selection) && op == ZYDIS_MNEMONIC_TEST)
                 {
-                    const auto reg = Register(dst.reg.value);
-                    if (bits == 32)
-                        a.tst(reg, reg);
+                    const auto value = mem ? Read(dst, w8) : Register(dst.reg.value);
+                    const unsigned shift = mem ? 0 : ShiftOf(dst.reg.value);
+                    const auto tested = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) : 0xffffffffu;
+                    const auto mask = (tested & (0xffffffffu >> (32 - bits))) << shift;
+                    if (mask == 0xffffffffu)
+                        a.tst(value, value);
+                    else if (mask && arm::Utils::is_logical_imm(mask, 32))
+                        a.tst(value, mask);
                     else
-                        a.tst(reg, ((1u << bits) - 1) << ShiftOf(dst.reg.value));
+                    {
+                        a.mov(w9, mask);
+                        a.tst(value, w9);
+                    }
                     return;
                 }
                 if (!loopCondition && !selection && op == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !std::uint32_t(src.imm.value.u))
@@ -2632,7 +2646,14 @@ namespace bjit::translate
                 if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && (category == ZYDIS_CATEGORY_CMOV || category == ZYDIS_CATEGORY_SETCC))
                 {
                     const auto& prev = block[i - 1];
-                    if (!prev.Ruled && prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && prev.Operands[0].size == 32)
+                    const auto& lhs = prev.Operands[0];
+                    const auto& rhs = prev.Operands[1];
+                    const bool same = lhs.type == ZYDIS_OPERAND_TYPE_REGISTER && rhs.type == ZYDIS_OPERAND_TYPE_REGISTER && lhs.reg.value == rhs.reg.value;
+                    // A zero test can mask the original register in place,
+                    // including AH through BH. Other flags must be dead.
+                    const bool zero = !live && (instruction.opcode & 14) == 4 && prev.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST &&
+                                      (same || rhs.type == ZYDIS_OPERAND_TYPE_IMMEDIATE);
+                    if (!prev.Ruled && !prev.IsBarrier() && (zero || (prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && lhs.size == 32)))
                     {
                         after[i].Select = SubtractCondition(instruction.opcode);
                         after[i - 1].Select = after[i].Select;
