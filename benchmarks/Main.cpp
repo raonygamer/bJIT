@@ -330,6 +330,12 @@ namespace bjit::benchmarks
                 for (unsigned i = 0; i < 4; ++i)
                     ebx += ((word >> (i * 8 + 7)) & 1) * (0x1111u << i);
             }) },
+                { "x87 status", &Program::FloatStatus, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx & 3;
+                ebx += value == 0 ? 0x100 : value == 1 ? 0x4000
+                                                       : 0;
+            }) },
                 { "packed select", &Program::PackedSelect, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx = (std::int32_t(ebx) > std::int32_t(ecx) ? ebx : ecx) ^ 0x80000000u;

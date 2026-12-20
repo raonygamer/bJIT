@@ -140,12 +140,12 @@ namespace bjit::translate
             if (status)
             {
                 a.cset(w8, CondCode::kVS);
-                a.cset(w10, CondCode::kEQ);
-                a.orr(w10, w10, w8);
-                a.bfi(Status, w9, 8, 1);
+                // C3 is set for equal or unordered. CSET leaves bit one
+                // clear, so inserting C0 also clears C1.
+                a.csinc(w10, w8, wzr, CondCode::kNE);
+                a.bfi(Status, w9, 8, 2);
                 a.bfi(Status, w8, 10, 1);
                 a.bfi(Status, w10, 14, 1);
-                a.bfc(Status, 9, 1);
             }
             else
             {
