@@ -108,7 +108,7 @@ namespace bjit::translate
         }
     }
 
-    Translator::Translator(const ZydisDecoder& sharedDecoder, asmjit::JitRuntime& codeRuntime, const xbe::Image& loadedImage, const execute::BindingTable& bindingTable, const translate::WatchTable& watchTable, const translate::InstructionHookTable& hookTable, const translate::RuleTable& rules, const Log& logSink, void* exitStubAddress, void* hookStubAddress, const std::array<void*, execute::StubTable::CallStubCount>& callStubAddresses, bool isBased) :
+    Translator::Translator(const ZydisDecoder& sharedDecoder, asmjit::JitRuntime& codeRuntime, const xbe::Image& loadedImage, const execute::BindingTable& bindingTable, const translate::WatchTable& watchTable, const translate::InstructionHookTable& hookTable, const translate::RuleTable& rules, const Log& logSink, const execute::StubTable& stubTable, bool isBased) :
         decoder(sharedDecoder),
         runtime(codeRuntime),
         image(loadedImage),
@@ -117,9 +117,7 @@ namespace bjit::translate
         instructionHooks(hookTable),
         ruleTable(rules),
         log(logSink),
-        exitStub(exitStubAddress),
-        hookStub(hookStubAddress),
-        callStubs(callStubAddresses),
+        stubs(stubTable),
         based(isBased),
         features(HostFeatures::Detect()),
         identity(NextIdentity.fetch_add(1, std::memory_order_relaxed))

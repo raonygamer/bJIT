@@ -118,11 +118,13 @@ namespace bjit::execute
             return calls[GetCallIndex(traits)];
         }
 
-        /// @return Every call stub, by GetCallIndex.
-        const std::array<void*, CallStubCount>& GetCallAddresses() const noexcept
+#if defined(__aarch64__)
+        /// @return Shared exit for a direct branch whose slot has yet to be linked.
+        void* GetDirectMissAddress() const noexcept
         {
-            return calls;
+            return directMiss;
         }
+#endif
 
         /// A part of the stubs' code, for profilers.
         struct Part
@@ -137,7 +139,10 @@ namespace bjit::execute
         std::array<Part, 6> GetParts() const noexcept;
 
     private:
-        EnterFunction enter = nullptr;            ///< The enter stub; see Enter.
+        EnterFunction enter = nullptr; ///< The enter stub; see Enter.
+#if defined(__aarch64__)
+        void* directMiss = nullptr; ///< See GetDirectMissAddress.
+#endif
         void* exit = nullptr;                     ///< See GetExitAddress.
         void* miss = nullptr;                     ///< See GetMissAddress.
         void* hook = nullptr;                     ///< See GetHookAddress.

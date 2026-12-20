@@ -206,7 +206,7 @@ namespace bjit::guest
         }
         Faults.emplace(std::move(*faults));
         Links.SetMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->GetMissAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->GetExitAddress(), Stubs->GetHookAddress(), Stubs->GetCallAddresses(), guest::Arena::IsBased());
+        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, *Stubs, guest::Arena::IsBased());
         if (Cache.IsDescribing())
         {
             DescribeCode();

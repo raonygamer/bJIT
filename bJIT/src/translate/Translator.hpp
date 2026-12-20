@@ -114,13 +114,9 @@ namespace bjit::translate
         /// @param instructionHooks The hooked instructions.
         /// @param rules The translation rules, asked about each instruction; see TranslationRule.
         /// @param log Where translation is logged.
-        /// @param exitStub Where translated code leaves for the dispatcher; see execute::StubTable.
-        /// @param hookStub Where hooked instructions' translations go first; see
-        ///        execute::StubTable.
-        /// @param callStubs Where a bound address's translation goes on to call what is bound
-        ///        there, by what the call keeps; see execute::StubTable::GetCallAddress.
+        /// @param stubs Host transitions shared by all blocks of this machine.
         /// @param based Translates for based guest addressing; see execute::StubTable.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const execute::BindingTable& bindings, const translate::WatchTable& watches, const translate::InstructionHookTable& instructionHooks, const translate::RuleTable& rules, const Log& log, void* exitStub, void* hookStub, const std::array<void*, execute::StubTable::CallStubCount>& callStubs, bool based);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const execute::BindingTable& bindings, const translate::WatchTable& watches, const translate::InstructionHookTable& instructionHooks, const translate::RuleTable& rules, const Log& log, const execute::StubTable& stubs, bool based);
 
         /// Translates the block at @p entry.
         ///
@@ -329,13 +325,9 @@ namespace bjit::translate
         const translate::InstructionHookTable& instructionHooks; ///< The hooked instructions.
         const translate::RuleTable& ruleTable;                   ///< The translation rules.
         const Log& log;                                          ///< Where translation is logged.
-        /// Where translated code leaves for the dispatcher.
-        void* exitStub;
-        void* hookStub; ///< Where hooked instructions go first.
-        /// Where bound addresses' translations go on to, by execute::StubTable::GetCallIndex.
-        std::array<void*, execute::StubTable::CallStubCount> callStubs;
-        bool based;            ///< Whether guest addressing is based.
-        HostFeatures features; ///< What the host's processor has.
+        const execute::StubTable& stubs;                         ///< Shared host transitions.
+        bool based;                                              ///< Whether guest addressing is based.
+        HostFeatures features;                                   ///< What the host's processor has.
         /// Tells this translator's remembered walks from another's, see BeginWalks.
         const std::uint64_t identity;
         ZydisFormatter formatter{};              ///< Formats instructions for Describe.

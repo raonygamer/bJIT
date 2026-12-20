@@ -591,6 +591,35 @@ namespace bjit::tests
             BJIT_CHECK(EAXOf(Run(machine)) == 11);
         });
 
+        const TestCase RelinkBranch("A conditional branch relinks each destination independently", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB9, 0x08, 0x00, 0x00, 0x00, // mov ecx, 8
+                0x31, 0xC0,                   // xor eax, eax
+                0xEB, 0x06,                   // jmp again
+                0x83, 0xC0, 0x03,             // even: add eax, 3
+                0x49,                         // next: dec ecx
+                0x74, 0x18,                   // jz done
+                0xF6, 0xC1, 0x01,             // again: test cl, 1
+                0x74, 0xF5,                   // jz even
+                // Keep both writes outside the last branch's conservative 15-byte extent.
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+                0x83, 0xC0, 0x01,             // add eax, 1
+                0xEB, 0xE5,                   // jmp next
+                0xC3,                         // ret
+            };
+            guest::Machine machine = LoadCode(Code);
+            BJIT_CHECK(EAXOf(Run(machine)) == 16);
+            constexpr std::uint8_t AddFive[] = { 0x83, 0xC0, 0x05 };
+            BJIT_CHECK(machine.WriteCode(SyntheticXBE::TextAddress + 9, AddFive));
+            BJIT_CHECK(machine.GetTranslationAt(SyntheticXBE::TextAddress + 15).has_value());
+            BJIT_CHECK(EAXOf(Run(machine)) == 24);
+            BJIT_CHECK(machine.WriteCode(SyntheticXBE::TextAddress + 34, AddFive));
+            BJIT_CHECK(machine.GetTranslationAt(SyntheticXBE::TextAddress + 15).has_value());
+            BJIT_CHECK(EAXOf(Run(machine)) == 40);
+        });
+
         const TestCase WriteCode("Written code runs once retranslated", []
         {
             guest::Machine machine = LoadCode(AddTwo);

@@ -69,6 +69,7 @@ namespace bjit::execute
         code.set_error_handler(&errors);
         Assembler a(&code);
         const Label sentinel = a.new_label();
+        const Label directMiss = a.new_label();
         const Label exit = a.new_label();
         const Label leave = a.new_label();
         const Label miss = a.new_label();
@@ -109,6 +110,12 @@ namespace bjit::execute
         a.str(x30, ptr_pre(sp, -16));
         LookUp(a);
 
+        // JumpTo leaves X15 pointing at the patchable destination. The guest
+        // address immediately following it never changes, even after unlinking.
+        a.bind(directMiss);
+        a.str(x15, Field(offsetof(ThreadContext, ExitLink)));
+        a.ldr(Target, ptr(x15, sizeof(std::uintptr_t)));
+        a.str(Target, Field(offsetof(ThreadContext, EIP)));
         a.bind(exit);
         Transfer(a, false, {});
         a.bind(leave);
@@ -182,6 +189,7 @@ namespace bjit::execute
         StubTable result;
         result.enter = reinterpret_cast<EnterFunction>(start);
         result.sentinel = at(sentinel);
+        result.directMiss = at(directMiss);
         result.exit = at(exit);
         result.miss = at(miss);
         result.hook = at(hook);

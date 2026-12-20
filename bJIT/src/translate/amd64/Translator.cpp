@@ -2494,7 +2494,7 @@ namespace bjit::translate
             // they were unbound meanwhile, as the dispatcher then finds.
             const execute::BindingChain* chain = bindings.Find(entry);
             const guest::BindingTraits traits = chain ? chain->GetTraits() : guest::BindingTraits{};
-            assembler.jmp(imm(callStubs[execute::StubTable::GetCallIndex(traits)]));
+            assembler.jmp(imm(stubs.GetCallAddress(traits)));
             assembled.Translation.InstructionBytes = static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize);
         }
         code.reset_error_handler();
@@ -2526,7 +2526,7 @@ namespace bjit::translate
         block.T1 = options.T1;
         block.T2 = options.T2;
         block.Debug = options.Debug;
-        BlockBuilder builder(assembler, exitStub, based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks, block.Successors, block.Changes);
+        BlockBuilder builder(assembler, stubs.GetExitAddress(), based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks, block.Successors, block.Changes);
         builder.SetStackMerging(options.T2);
         const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, options.Debug || AreFlagsLiveAtEntry(decoded));
         if (!check)
@@ -2543,7 +2543,7 @@ namespace bjit::translate
             block.Instructions.emplace_back(offset, address);
             if (hookedNext)
             {
-                EmitHook(assembler, hookStub, address, *hookedNext, debugInstruction);
+                EmitHook(assembler, stubs.GetHookAddress(), address, *hookedNext, debugInstruction);
             }
             if (watched)
             {
@@ -2655,7 +2655,7 @@ namespace bjit::translate
                 continue;
             }
             const auto start = assembler.offset();
-            EmitHook(assembler, hookStub, at, at + instruction.Instruction.length, &instruction);
+            EmitHook(assembler, stubs.GetHookAddress(), at, at + instruction.Instruction.length, &instruction);
             const auto watch = std::ranges::find(changes, at, &guest::TranslationChange::First);
             changes.insert(watch, { TranslationStage::Probe, at, at, {}, static_cast<std::uint8_t>(assembler.offset() - start) });
         }

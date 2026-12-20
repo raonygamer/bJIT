@@ -219,10 +219,11 @@ namespace bjit::translate
                 if (inRule)
                     LoadParity(a);
                 const Label slot = a.new_label();
-                links.push_back({ slot, a.new_label(), address });
+                links.push_back({ slot, address });
                 block.Successors.push_back(address);
-                a.adr(x16, slot);
-                a.ldar(x16, ptr(x16));
+                // Preserve the slot for the shared direct miss stub.
+                a.adr(x15, slot);
+                a.ldar(x16, ptr(x15));
                 a.br(x16);
                 ended = true;
             }
@@ -250,17 +251,10 @@ namespace bjit::translate
                 return static_cast<std::uint32_t>(a.offset() - IndirectEntrySize);
             }
 
-            /// Emits the dispatcher paths before the independently patchable data.
-            void Finish()
+            /// Appends independently patchable data after the instruction stream.
+            /// @param directMiss Initial destination of each direct edge.
+            void Finish(void* directMiss)
             {
-                for (const auto& link : links)
-                {
-                    a.bind(link.Cold);
-                    a.adr(x16, link.Slot);
-                    a.str(x16, Field(offsetof(ThreadContext, ExitLink)));
-                    StoreIP(a, link.Address);
-                    Transfer(a, exitStub);
-                }
                 block.InstructionBytes = Position();
                 for (const auto& check : checks)
                 {
@@ -268,14 +262,12 @@ namespace bjit::translate
                     block.ReturnChecks.push_back({ Position(), guest::ThreadExitAddress + 1 });
                     a.embed_uint32(check.Expected);
                 }
-                if (!links.empty())
+                for (const auto& link : links)
                 {
-                    a.align(AlignMode::kData, 8);
-                    for (const auto& link : links)
-                    {
-                        a.bind(link.Slot);
-                        a.embed_label(link.Cold);
-                    }
+                    a.align(AlignMode::kData, alignof(std::uintptr_t));
+                    a.bind(link.Slot);
+                    a.embed_uint64(reinterpret_cast<std::uintptr_t>(directMiss));
+                    a.embed_uint32(link.Address);
                 }
                 for (const auto& literal : literals)
                 {
@@ -363,7 +355,6 @@ namespace bjit::translate
             struct Link
             {
                 Label Slot;             ///< Atomic pointer.
-                Label Cold;             ///< Unlinked path.
                 guest::Address Address; ///< Direct successor.
             };
 
@@ -2013,7 +2004,7 @@ namespace bjit::translate
         result.Translation.Changes.emplace_back(TranslationStage::Binding, entry, entry);
         StoreIP(a, entry);
         const auto* binding = bindings.Find(entry);
-        Transfer(a, callStubs[execute::StubTable::GetCallIndex(binding ? binding->GetTraits() : guest::BindingTraits{})]);
+        Transfer(a, stubs.GetCallAddress(binding ? binding->GetTraits() : guest::BindingTraits{}));
         result.Translation.InstructionBytes = a.offset() - IndirectEntrySize;
         result.Code->reset_error_handler();
         if (errors.Failed)
@@ -2031,7 +2022,7 @@ namespace bjit::translate
         result.Code->set_error_handler(&errors);
         Assembler a(result.Code.get());
         EmitIndirectEntry(a, entry);
-        BlockBuilder builder(a, *this, result, decoded, exitStub, based, recordSpans.load(std::memory_order_relaxed));
+        BlockBuilder builder(a, *this, result, decoded, stubs.GetExitAddress(), based, recordSpans.load(std::memory_order_relaxed));
         const auto live = LiveFlags(decoded, options.Debug);
         const auto marks = WritePlan::Plan(decoded);
         std::vector<StackForwarding::Action> actions;
@@ -2048,7 +2039,7 @@ namespace bjit::translate
             if (ins.Hooked || options.Debug)
             {
                 const auto start = builder.Position();
-                EmitHook(a, hookStub, ins, options.Debug);
+                EmitHook(a, stubs.GetHookAddress(), ins, options.Debug);
                 if (ins.Hooked)
                 {
                     block.Changes.emplace_back(TranslationStage::Hook, ins.Address, ins.Address).HostBytes = builder.Position() - start;
@@ -2093,7 +2084,7 @@ namespace bjit::translate
                 builder.JumpTo(end.Address);
             }
         }
-        builder.Finish();
+        builder.Finish(stubs.GetDirectMissAddress());
         result.Code->reset_error_handler();
         if (errors.Failed)
         {
@@ -2124,7 +2115,7 @@ namespace bjit::translate
                 continue;
             }
             const auto start = a.offset();
-            EmitHook(a, hookStub, ins, true);
+            EmitHook(a, stubs.GetHookAddress(), ins, true);
             changes.insert(std::ranges::find(changes, at, &guest::TranslationChange::First), { TranslationStage::Probe, at, at, {}, std::uint8_t(a.offset() - start) });
         }
     }
