@@ -1502,6 +1502,34 @@ namespace bjit::translate
                 }
             }
 
+            /// @param live Output flags needed by the guest.
+            /// @param subtract Native C means no borrow.
+            /// @param preserve INC and DEC leave the incoming carry alone.
+            void SaveCV(unsigned live, bool subtract, bool preserve = false)
+            {
+                const bool carry = live & ZYDIS_CPUFLAG_CF;
+                const bool overflow = live & ZYDIS_CPUFLAG_OF;
+                if (preserve && carry)
+                {
+                    if (overflow)
+                    {
+                        a.cset(w12, CondCode::kVS);
+                        a.bfi(CV, w12, OverflowBit, 1);
+                    }
+                }
+                else if (subtract && carry && !overflow)
+                {
+                    // A borrow mask already has CF in bit 29.
+                    a.csetm(CV, CondCode::kCC);
+                }
+                else if (carry || overflow)
+                {
+                    a.mrs(CV.x(), Predicate::SysReg::kNZCV);
+                    if (subtract && carry)
+                        a.eor(CV, CV, 1u << CarryBit);
+                }
+            }
+
             /// What remains available when a comparison reaches an exit.
             enum class ComparisonState
             {
@@ -1615,18 +1643,7 @@ namespace bjit::translate
                 }
                 else
                     emit(input(src, w9));
-                if (carry)
-                {
-                    // ADD and SUB define both flags. SUB reports no borrow.
-                    a.mrs(CV.x(), Predicate::SysReg::kNZCV);
-                    if (subtract)
-                        a.eor(CV, CV, 1u << CarryBit);
-                }
-                else if (overflow)
-                {
-                    a.cset(w12, CondCode::kVS);
-                    a.bfi(CV, w12, OverflowBit, 1);
-                }
+                SaveCV(live, subtract, unary);
                 if (shift && (live & (ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_AF)))
                     a.asr(result, result, shift);
                 if (store)
@@ -1682,12 +1699,7 @@ namespace bjit::translate
                     a.adcs(result, result, rhs);
                 else
                     a.adc(result, result, rhs);
-                if (update)
-                {
-                    a.mrs(CV.x(), Predicate::SysReg::kNZCV);
-                    if (subtract && (flagsLive & ZYDIS_CPUFLAG_CF))
-                        a.eor(CV, CV, 1u << CarryBit);
-                }
+                SaveCV(flagsLive, subtract);
                 ResultFlags(result, 32);
             }
 

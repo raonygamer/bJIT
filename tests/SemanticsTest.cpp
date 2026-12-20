@@ -1413,6 +1413,29 @@ namespace bjit::tests
             }, { { 0, 0x12345601, 1, 1 }, 0x85, AllFlags });
         });
 
+        const TestCase SingleFlag("A single carry or overflow survives until its consumer", []
+        {
+            Expect("sub with only borrow live", { 0, 0, 1, 0 }, 0, [](A& a)
+            {
+                a.sub(x86::eax, x86::ecx);
+                a.setb(x86::bl);
+                a.test(x86::ebx, x86::ebx);
+            }, { { 0xffffffff, 1, 1, 0 }, 0, AllFlags });
+            Expect("sbb without borrow out", { 7, 0, 1, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.sbb(x86::eax, x86::ecx);
+                a.setb(x86::bl);
+                a.test(x86::ebx, x86::ebx);
+            }, { { 5, 0, 1, 0 }, 0x44, AllFlags });
+            Expect("dec with only overflow live", { 0x80000000, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.dec(x86::eax);
+                a.seto(x86::bl);
+                a.test(x86::ebx, x86::ebx);
+            }, { { 0x7fffffff, 1, 0, 0 }, 0, AllFlags });
+        });
+
         const TestCase Conditions("Conditions read the flags as the i386 does", []
         {
             // SETcc for each condition after a CMP, into the bytes of EBX and EDX.
