@@ -1775,6 +1775,15 @@ namespace bjit::translate
                     bitResult = logicalMask == (1u << (bits - 1)) ? 0u - logicalMask : logicalMask;
                     return;
                 }
+                if (floatAH)
+                {
+                    // LAHF left a zero-extended byte in Auxiliary with bit
+                    // four clear and a byte in CV. AF, CF and OF are zero.
+                    // Replicate 0x44 to encode the mask as a logical immediate.
+                    a.and_(FlagResult, Auxiliary, 0x44444444);
+                    ResultFlags(FlagResult, 32);
+                    return;
+                }
                 if (testStatus)
                 {
                     // C0 and C2 are zero or one, so the AF, CF and OF bits
@@ -3118,13 +3127,13 @@ namespace bjit::translate
                 if (floatAH)
                 {
                     // Greater, less, equal and unordered, respectively.
-                    a.mov(w8, 2);
-                    a.cinc(w8, w8, CondCode::kMI);
-                    a.mov(w9, 0x42);
-                    a.csel(w8, w9, w8, CondCode::kEQ);
-                    a.mov(w9, 0x47);
-                    a.csel(w8, w9, w8, CondCode::kVS);
-                    a.bfi(w0, w8, 8, 8);
+                    a.mov(Auxiliary, 2);
+                    a.cinc(Auxiliary, Auxiliary, CondCode::kMI);
+                    a.mov(CV, 0x42);
+                    a.csel(Auxiliary, CV, Auxiliary, CondCode::kEQ);
+                    a.mov(CV, 0x47);
+                    a.csel(Auxiliary, CV, Auxiliary, CondCode::kVS);
+                    a.bfi(w0, Auxiliary, 8, 8);
                     return;
                 }
                 PackResult(a);
@@ -3455,6 +3464,15 @@ namespace bjit::translate
                     op == ZYDIS_MNEMONIC_FCOMIP || op == ZYDIS_MNEMONIC_FUCOMI || op == ZYDIS_MNEMONIC_FUCOMIP);
         }
 
+        /// @param test Potential consumer of a floating comparison byte.
+        /// @return Whether the instruction tests AH with a constant mask.
+        bool TestsAH(const DecodedInstruction& test)
+        {
+            return !test.Ruled && !test.IsBarrier() && test.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST &&
+                   test.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && test.Operands[0].reg.value == ZYDIS_REGISTER_AH &&
+                   test.Operands[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+        }
+
         /// @param block Instructions through a parity or zero branch after TEST AH.
         /// @return Equivalent FCMP condition when the status transfer and
         /// the non-destructive test leave NZCV available.
@@ -3465,9 +3483,7 @@ namespace bjit::translate
             const auto& compare = block[block.size() - 4];
             const auto& status = block[block.size() - 3];
             const auto& test = block[block.size() - 2];
-            if (compare.Ruled || compare.IsBarrier() || status.Ruled || status.IsBarrier() || test.Ruled || test.IsBarrier() ||
-                test.Instruction.mnemonic != ZYDIS_MNEMONIC_TEST || test.Operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
-                test.Operands[0].reg.value != ZYDIS_REGISTER_AH || test.Operands[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+            if (compare.Ruled || compare.IsBarrier() || status.Ruled || status.IsBarrier() || !TestsAH(test))
                 return std::nullopt;
             if (status.Instruction.mnemonic == ZYDIS_MNEMONIC_FNSTSW && status.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER)
             {
@@ -3590,7 +3606,11 @@ namespace bjit::translate
                             after[i - 1].MultiplyAdd = after[i].MultiplyAdd = true;
                     }
                     if (!live && instruction.mnemonic == ZYDIS_MNEMONIC_LAHF && ScalarCompare(block.first(i)))
+                    {
                         after[i].FloatAH = true;
+                        if (i + 1 < block.size() && TestsAH(block[i + 1]) && block[i + 1].Operands[1].imm.value.u == 0x44)
+                            after[i + 1].FloatAH = true;
+                    }
                     if (category == ZYDIS_CATEGORY_COND_BR && ScalarCompare(block.first(i)))
                         after[i].Native = FloatCondition(instruction.mnemonic);
                     else if (i >= 3 && (instruction.mnemonic == ZYDIS_MNEMONIC_JP || instruction.mnemonic == ZYDIS_MNEMONIC_JNP || instruction.mnemonic == ZYDIS_MNEMONIC_JZ || instruction.mnemonic == ZYDIS_MNEMONIC_JNZ))
