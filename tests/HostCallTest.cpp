@@ -699,12 +699,12 @@ namespace bjit::tests
             const auto check = [&](unsigned from, unsigned to, unsigned count, bool words, bool backward)
             {
                 std::vector<std::uint8_t> code;
-                AppendImmediate(code, 0xBE, base + from); // mov esi, source
-                AppendImmediate(code, 0xBF, base + to);   // mov edi, destination
-                AppendImmediate(code, 0xB9, count);       // mov ecx, count
                 code.push_back(0xF9);         // stc
                 if (backward)
                     code.push_back(0xFD);     // std
+                AppendImmediate(code, 0xB9, count);       // mov ecx, count
+                AppendImmediate(code, 0xBE, base + from); // mov esi, source
+                AppendImmediate(code, 0xBF, base + to);   // mov edi, destination
                 code.push_back(0xF3);
                 code.push_back(words ? 0xA5 : 0xA4);
                 code.push_back(0xFC);         // cld
@@ -743,7 +743,15 @@ namespace bjit::tests
                 BJIT_CHECK(machine.TakeWrites(base, 0x10000, writes));
                 BJIT_CHECK(PagesOf(writes) == pages);
             };
-            check(0x1001, 0x3083, 8, true, false);
+            for (unsigned count = 4; count <= 16; ++count)
+                check(0x1001, 0x3083, count, true, false);
+            check(0x1FE5, 0x3000, 7, true, false);
+            check(0x2000, 0x2010, 16, true, false);
+            check(0x2000, 0x200F, 16, true, false);
+            check(0x2000, 0x2001, 7, true, false);
+            check(0x2040, 0x3000, 7, true, true);
+            check(0x1000, 0x2FC0, 16, true, false);
+            check(0x1000, 0x2FC1, 16, true, false);
             check(0x1005, 0x3082, 16, true, false);
             check(0x1000, 0x2FE0, 16, true, false);
             check(0x1000, 0x3000, 64, true, false);

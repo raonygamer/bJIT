@@ -2803,24 +2803,90 @@ namespace bjit::translate
                 Span(start, CodePart::WriteMarks);
             }
 
+            /// @return Byte count of a short REP MOVSD with a local constant
+            /// count, or zero when the general loop is needed.
+            unsigned FixedCopyBytes() const
+            {
+                if (decoded[index].IsBarrier() || decoded[index].Ruled)
+                    return 0;
+                for (unsigned i = index; i && index - i < 5;)
+                {
+                    const auto& prev = decoded[--i];
+                    if (prev.IsBarrier() || prev.Ruled)
+                        break;
+                    const auto op = prev.Instruction.mnemonic;
+                    if (op == ZYDIS_MNEMONIC_PUSH)
+                        continue;
+                    if (op != ZYDIS_MNEMONIC_MOV && op != ZYDIS_MNEMONIC_LEA)
+                        break;
+                    const auto& dst = prev.Operands[0];
+                    if (dst.type != ZYDIS_OPERAND_TYPE_REGISTER || Register(dst.reg.value) != w1)
+                        continue;
+                    const auto& src = prev.Operands[1];
+                    if (dst.reg.value == ZYDIS_REGISTER_ECX && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                        src.imm.value.u >= 4 && src.imm.value.u <= 16)
+                        return unsigned(src.imm.value.u) * 4;
+                    break;
+                }
+                return 0;
+            }
+
+            /// Copy a bounded, page-local range, then publish one write mark.
+            /// @param bytes Exact multiple of four, up to 64 bytes.
+            void FixedCopy(unsigned bytes)
+            {
+                if (based)
+                {
+                    a.add(x8, Base, x6);
+                    a.add(x9, Base, x7);
+                }
+                const auto src = based ? x8 : x6;
+                const auto dst = based ? x9 : x7;
+                unsigned offset = 0;
+                const auto part = [&](Vec reg, unsigned size)
+                {
+                    while (offset + size <= bytes)
+                    {
+                        a.ldr(reg, ptr(src, offset));
+                        a.str(reg, ptr(dst, offset));
+                        offset += size;
+                    }
+                };
+                part(q28, 16);
+                part(d28, 8);
+                part(s28, 4);
+                const auto start = Position();
+                MarkPage(w7);
+                Span(start, CodePart::WriteMarks);
+                a.add(w6, w6, bytes);
+                a.add(w7, w7, bytes);
+                a.mov(w1, wzr);
+            }
+
             /// Transfer complete vectors of a forward REP MOVS or STOS. Never
             /// speculate across a page boundary or an overlapping source.
             /// @param copy Read ESI for MOVS, otherwise broadcast EAX.
             /// @param bits Width of one guest element.
             /// @param done Continuation when no scalar tail remains.
-            void VectorString(bool copy, unsigned bits, Label done)
+            /// @param fixed Byte count of a known short copy, or zero for a loop.
+            void VectorString(bool copy, unsigned bits, Label done, unsigned fixed)
             {
                 constexpr unsigned pageMask = (1u << guest::WriteMarks::PageShift) - 1;
                 const auto loop = a.new_label();
                 const auto scalar = a.new_label();
                 const unsigned batch = 128 / bits;
                 a.tbnz(Flags, 10, scalar);
-                a.cmp(w1, batch);
-                a.b_lo(scalar);
+                const unsigned span = fixed ? fixed : 16;
+                if (!fixed)
+                {
+                    a.cmp(w1, batch);
+                    a.b_lo(scalar);
+                }
                 if (copy)
                 {
                     // Check within-page distance so mirrored pages also work.
-                    // The same offset is safe, offsets 1 through 15 are not.
+                    // Each store precedes the next load, so only forward
+                    // overlap within a single vector needs scalar ordering.
                     a.sub(w12, w7, w6);
                     a.sub(w12, w12, 1);
                     a.and_(w12, w12, pageMask);
@@ -2833,8 +2899,15 @@ namespace bjit::translate
                 if (copy)
                     a.orr(w12, w6, w7);
                 a.and_(w12, copy ? w12 : w7, pageMask);
-                a.cmp(w12, pageMask - 15);
+                a.cmp(w12, pageMask - (span - 1));
                 a.b_hi(scalar);
+                if (fixed)
+                {
+                    FixedCopy(fixed);
+                    a.b(done);
+                    a.bind(scalar);
+                    return;
+                }
                 if (copy)
                     a.ldr(q28, ptr(Base, x6));
                 a.str(q28, ptr(Base, x7));
@@ -2871,9 +2944,12 @@ namespace bjit::translate
                 const Label done = a.new_label();
                 if (rep)
                 {
-                    a.cbz(w1, done);
-                    if (block.T2 && !block.Debug && inst.address_width == 32 && (copy || store))
-                        VectorString(copy, bits, done);
+                    const bool vector = block.T2 && !block.Debug && inst.address_width == 32 && (copy || store);
+                    const auto fixed = vector && copy && bits == 32 ? FixedCopyBytes() : 0;
+                    if (!fixed)
+                        a.cbz(w1, done);
+                    if (vector)
+                        VectorString(copy, bits, done, fixed);
                 }
                 a.tst(Flags, 0x400);
                 a.mov(w15, bits / 8);

@@ -72,6 +72,7 @@ namespace bjit::benchmarks
         guest::Address CallArguments = 0;    ///< Two calls with caller cleanup between them.
         guest::Address CallGuard = 0;        ///< A zero return skips the second call.
         guest::Address CallIndirect = 0;     ///< A micro kernel: a call through a table of 16 small functions.
+        guest::Address StringCopy28 = 0;     ///< A micro kernel: rep movsd of 28 bytes.
         guest::Address StringCopy32 = 0;     ///< A micro kernel: rep movsd of 32 bytes.
         guest::Address StringCopy64 = 0;     ///< A micro kernel: rep movsd of 64 bytes.
         guest::Address StringCopy = 0;       ///< A micro kernel: rep movsd of 64 dwords, within 4 MB.
