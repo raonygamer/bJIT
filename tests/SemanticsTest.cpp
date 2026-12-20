@@ -1014,6 +1014,14 @@ namespace bjit::tests
                 a.mov(x86::ebx, x86::esi);
                 a.mov(x86::edx, x86::edi);
             }, { { 0, Buffer - 1, 0, Buffer }, 0, 0, 0x33221111 });
+            Expect("rep stosw fills 64 bytes", { 0x12345678, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::edi, Buffer);
+                a.mov(x86::ecx, 32);
+                a.rep().stosw();
+                a.mov(x86::ebx, x86::dword_ptr(Buffer + 60));
+                a.mov(x86::edx, x86::edi);
+            }, { { 0x12345678, 0x56785678, 0, Buffer + 64 }, 0, 0, 0x56785678 });
             Expect("lodsd and stosw", { 0, 0, 0, 0 }, 0x11223344, [](A& a)
             {
                 a.mov(x86::esi, Buffer);

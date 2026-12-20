@@ -91,6 +91,12 @@ namespace bjit::benchmarks
             ebx += ebx + 1;
         });
 
+        /// The reference of the string copy kernels, which sum the source offsets.
+        const auto CopyOffset = Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+        {
+            ebx += (ecx & 1023) << 8;
+        });
+
         /// Lists the micro kernels in the order they run.
         ///
         /// @param scale What each kernel's iterations are multiplied by, with at least one
@@ -169,10 +175,9 @@ namespace bjit::benchmarks
             {
                 ebx += ebx + (ecx & 15) * 3 + 1;
             }) },
-                { "rep movsd 256 B", &Program::StringCopy, n(20e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
-            {
-                ebx += (ecx & 1023) << 8;
-            }) },
+                { "rep movsd 256 B", &Program::StringCopy, n(20e6), CopyOffset },
+                { "rep movsd 32 B", &Program::StringCopy32, n(20e6), CopyOffset },
+                { "rep movsd 64 B", &Program::StringCopy64, n(20e6), CopyOffset },
                 { "vector movaps", &Program::AlignedStore, n(200e6), std::identity{} },
                 { "vector movups", &Program::UnalignedStore, n(200e6), std::identity{} },
                 { "vector stack", &Program::StackReload, n(100e6), std::identity{} },

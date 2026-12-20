@@ -603,6 +603,9 @@ namespace bjit::tests
                 BJIT_CHECK(machine.TakeWrites(base, 0x10000, writes));
                 BJIT_CHECK(PagesOf(writes) == pages);
             };
+            check(0x1001, 0x3083, 8, true, false);
+            check(0x1005, 0x3082, 16, true, false);
+            check(0x1000, 0x2FE0, 16, true, false);
             check(0x1000, 0x3000, 64, true, false);
             check(0x1003, 0x2FC3, 39, true, false);
             check(0x1FF1, 0x3000, 35, false, false);

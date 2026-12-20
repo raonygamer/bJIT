@@ -657,22 +657,28 @@ namespace bjit::benchmarks
             a.call(x86::ptr(smallTable, x86::edx, 2, 0, 4));
             a.add(x86::ebx, x86::eax);
         }) });
-        named.push_back({ &program.StringCopy, generator.Kernel([&]
+        const auto stringCopy = [&](guest::Address& address, unsigned words)
         {
-            a.mov(x86::edx, x86::ecx);
-            a.and_(x86::edx, 1023);
-            a.shl(x86::edx, 8);
-            a.push(x86::ecx);
-            a.push(x86::esi);
-            a.lea(x86::esi, x86::ptr_abs(MicroData, x86::edx));
-            a.lea(x86::edi, x86::ptr_abs(MicroData + (4u << 20), x86::edx));
-            a.mov(x86::ecx, 64);
-            a.embed_uint8(0xF3);
-            a.embed_uint8(0xA5);
-            a.pop(x86::esi);
-            a.pop(x86::ecx);
-            a.add(x86::ebx, x86::edx);
-        }) });
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                a.mov(x86::edx, x86::ecx);
+                a.and_(x86::edx, 1023);
+                a.shl(x86::edx, 8);
+                a.push(x86::ecx);
+                a.push(x86::esi);
+                a.lea(x86::esi, x86::ptr_abs(MicroData, x86::edx));
+                a.lea(x86::edi, x86::ptr_abs(MicroData + (4u << 20), x86::edx));
+                a.mov(x86::ecx, words);
+                a.embed_uint8(0xF3);
+                a.embed_uint8(0xA5);
+                a.pop(x86::esi);
+                a.pop(x86::ecx);
+                a.add(x86::ebx, x86::edx);
+            }) });
+        };
+        stringCopy(program.StringCopy, 64);
+        stringCopy(program.StringCopy32, 8);
+        stringCopy(program.StringCopy64, 16);
         for (const bool aligned : { true, false })
         {
             named.push_back({ aligned ? &program.AlignedStore : &program.UnalignedStore, generator.Kernel([&]

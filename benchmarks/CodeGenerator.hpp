@@ -37,6 +37,8 @@ namespace bjit::benchmarks
         guest::Address Mask = 0;             ///< Select an integer with a carry mask.
         guest::Address CallDirect = 0;       ///< A micro kernel: a call to a small function and its return.
         guest::Address CallIndirect = 0;     ///< A micro kernel: a call through a table of 16 small functions.
+        guest::Address StringCopy32 = 0;     ///< A micro kernel: rep movsd of 32 bytes.
+        guest::Address StringCopy64 = 0;     ///< A micro kernel: rep movsd of 64 bytes.
         guest::Address StringCopy = 0;       ///< A micro kernel: rep movsd of 64 dwords, within 4 MB.
         guest::Address AlignedStore = 0;     ///< A tracked MOVAPS store.
         guest::Address UnalignedStore = 0;   ///< A tracked MOVUPS store at the same address.
