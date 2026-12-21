@@ -152,14 +152,14 @@ namespace bjit::guest
 
     Result<void> Arena::Carve(std::uintptr_t start, std::uint64_t size)
     {
-        // Splits the range off as its own placeholder. Where it is one already, the split
-        // fails and is not needed.
+        // VirtualQuery reports only the suffix starting at the queried page. A range
+        // ending at the next mapping may still need splitting from its left neighbour.
         MEMORY_BASIC_INFORMATION region;
         if (VirtualQuery(reinterpret_cast<void*>(start), &region, sizeof(region)) != sizeof(region))
         {
             return Fail(ErrorCode::AddressInUse, std::format("cannot query guest memory at {:#x}: error {}", start, GetLastError()));
         }
-        const auto regionStart = reinterpret_cast<std::uintptr_t>(region.BaseAddress);
+        const auto regionStart = reinterpret_cast<std::uintptr_t>(region.AllocationBase);
         if (regionStart == start && region.RegionSize == size)
         {
             return {};

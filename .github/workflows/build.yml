@@ -1,33 +1,109 @@
 name: Build
-on: [push, pull_request]
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
 permissions:
   contents: read
+
 jobs:
-  linux:
-    runs-on: ubuntu-24.04
-    env:
-      CC: gcc-14
-      CXX: g++-14
+  formatting:
+    uses: ./.github/workflows/format.yml
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux, windows, android]
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14
-      - run: cmake --preset linux-release
-      - run: cmake --build --preset linux-release
-      - run: ctest --preset linux-release -LE format
-      - run: cmake -S tests/embed -B out/build/embed -G Ninja
-      - run: cmake --build out/build/embed
-      - run: out/build/embed/bJITEmbed
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ilammy/msvc-dev-cmd@v1
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        if: runner.os == 'Windows'
         with:
           arch: x64
-      - run: cmake --preset windows-release
-      - run: cmake --build --preset windows-release
-      - run: ctest --preset windows-release -LE format
+      - name: Configure Linux
+        if: matrix.platform == 'linux'
+        env:
+          CC: gcc-14
+          CXX: g++-14
+        run: cmake --preset linux-release
+      - name: Configure Windows
+        if: matrix.platform == 'windows'
+        run: cmake --preset windows-release
+      - name: Configure Android
+        if: matrix.platform == 'android'
+        run: |
+          cmake -S . -B out/build/android-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31 -DANDROID_STL=c++_shared \
+            -DANDROID_USE_LEGACY_TOOLCHAIN_FILE=OFF -DBJIT_BUILD_TESTS=OFF
+      - run: cmake --build out/build/${{ matrix.platform }}-release ${{ matrix.platform == 'android' && '--target bJITShared' || '' }}
+      - if: matrix.platform != 'android'
+        run: ctest --preset ${{ matrix.platform }}-release -LE format --no-tests=error --output-on-failure
+      - name: Test static embedding
+        if: matrix.platform == 'linux'
+        run: |
+          CC=gcc-14 CXX=g++-14 cmake -S tests/embed -B out/build/embed -G Ninja
+          cmake --build out/build/embed
+          out/build/embed/bJITEmbed
+      - name: Pack shared libraries, headers and licenses
+        run: |
+          build=out/build/${{ matrix.platform }}-release
+          mkdir -p sdk/bin sdk/licenses
+          cp -R bJIT/include sdk/
+          cp LICENSE sdk/
+          cpu=.
+          cp -R "$cpu/vendor/asmjit/asmjit" sdk/include/
+          find sdk/include/asmjit -type f ! -name "*.h" -delete
+          cp -R "$cpu/vendor/zydis/include/Zydis" "$cpu/vendor/zydis/dependencies/zycore/include/Zycore" sdk/include/
+          cp "$cpu/vendor/asmjit/LICENSE.md" sdk/licenses/asmjit.md
+          cp "$cpu/vendor/zydis/LICENSE" sdk/licenses/Zydis.txt
+          cp "$cpu/vendor/zydis/dependencies/zycore/LICENSE" sdk/licenses/Zycore.txt
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp "$build"/bin/*.dll sdk/bin/
+            mkdir sdk/lib
+            cp "$build"/lib/*.lib sdk/lib/
+          else
+            cp "$build"/bin/*.so sdk/bin/
+          fi
+          cd sdk
+          cmake -E tar cf ../bJIT-${{ matrix.platform }}-${{ matrix.platform == 'android' && 'aarch64' || 'amd64' }}.zip --format=zip .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-${{ matrix.platform }}
+          path: 'bJIT-*.zip'
+          if-no-files-found: error
+          retention-days: 3
+
+  verify:
+    if: always()
+    needs: [formatting, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.formatting.result }}" = success && test "${{ needs.build.result }}" = success
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sdk-*
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(find . -name '*.zip' | wc -l)" = 3
+          sha256sum *.zip > SHA256SUMS
+          gh release create "build-${GITHUB_SHA:0:12}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "bJIT ${GITHUB_SHA:0:12}" --generate-notes *.zip SHA256SUMS
