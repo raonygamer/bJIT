@@ -459,6 +459,36 @@ namespace bjit::tests
             magnum::SetMode(saved);
         });
 
+        const TestCase PairedStackRegisters("Register stack pairs keep word order, overwritten destinations and the return slot", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB8, 0x56, 0x34, 0x12, 0x00, // mov eax,0x123456
+                0xB9, 0xCD, 0xAB, 0x00, 0x00, // mov ecx,0xabcd
+                0x50, 0x51, 0x50, 0x50,       // push eax, ecx, eax, eax
+                0x5A, 0x5B, 0x5E, 0x5E,       // pop edx, ebx, esi, esi
+                0x51, 0x50, 0x53,             // save three words
+                0x59, 0x58, 0x5F,             // last pop is adjacent to ret
+                0xC3,
+            };
+            const auto saved = magnum::GetMode();
+            guest::Machine machine;
+            BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
+            for (const auto mode : { magnum::Mode::Off, magnum::Mode::T2Only, magnum::Mode::AtTranslation })
+            {
+                magnum::SetMode(mode);
+                machine.Retranslate(SyntheticXBE::TextAddress, 1);
+                const auto result = machine.Run();
+                BJIT_CHECK(result && result->Reason == guest::StopReason::ThreadExit);
+                if (result)
+                {
+                    const auto& registers = result->Registers;
+                    BJIT_CHECK(registers.EAX == 0x123456 && registers.EBX == 0x123456 && registers.ECX == 0x123456);
+                    BJIT_CHECK(registers.EDX == 0x123456 && registers.ESI == 0x123456 && registers.EDI == 0xABCD);
+                }
+            }
+            magnum::SetMode(saved);
+        });
+
         const TestCase SplitsWatchedStackRuns("Magnum moves ESP before a watched push", []
         {
             // The watch sees ESP where the guest has it: two pushes, then two and the call, and

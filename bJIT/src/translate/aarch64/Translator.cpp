@@ -1444,27 +1444,75 @@ namespace bjit::translate
                 Adjust(-4, commit);
             }
 
+            /// Index of the second guest access encoded by a paired stack operation.
+            unsigned pairedStack = 0;
+
+            /// @return The stack base shared by consecutive paired register accesses.
+            Gp StackBase()
+            {
+                if (!based)
+                    return ESP.x();
+                // A pair only touches guest registers other than ESP. X13 therefore
+                // survives to the next pair as long as the stack run stays open.
+                if (!moves || !pairedStack || pairedStack + 1 != index)
+                    a.add(x13, Base, ESP.x());
+                return x13;
+            }
+
+            /// Combines adjacent register saves or restores in the unobserved part of a stack run.
+            /// @param push True for a descending pair of stores.
+            /// @return Whether this instruction belongs to a pair.
+            bool StackPair(bool push)
+            {
+                const int step = push ? -4 : 4;
+                if (pairedStack && pairedStack == index)
+                {
+                    Adjust(step);
+                    return true;
+                }
+                if (index + 1 >= decoded.size() || nextRewrite || rewrite.Kind != StackForwarding::Rewrite::None)
+                    return false;
+                const auto& first = decoded[index];
+                const auto& second = decoded[index + 1];
+                if (second.Instruction.mnemonic != first.Instruction.mnemonic || !CanMergeStack(first) || !CanMergeStack(second) ||
+                    first.Operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER || second.Operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER || second.Instruction.operand_width != 32)
+                    return false;
+                const auto left = Register(first.Operands[0].reg.value);
+                const auto right = Register(second.Operands[0].reg.value);
+                const int displacement = push ? pending - 8 : pending;
+                // LDP with the same destination twice is constrained unpredictable.
+                if ((!push && left.id() == right.id()) || displacement < -256 || displacement > 252)
+                    return false;
+                const auto slot = ptr(StackBase(), displacement);
+                if (push)
+                    a.stp(right, left, slot);
+                else
+                    a.ldp(left, right, slot);
+                pairedStack = index + 1;
+                Adjust(step);
+                return true;
+            }
+
             /// A final POP and near RET consume adjacent stack words. The
             /// return address must still reach the caller in X17.
             /// @param result Register restored by POP.
             /// @return Whether POP consumed the return address and committed ESP.
             bool PopReturn(Gp result)
             {
-                if (based || index + 1 >= decoded.size() || !CanMergeStack(decoded[index]))
+                if (index + 1 >= decoded.size() || !CanMergeStack(decoded[index]))
                     return false;
                 const auto& next = decoded[index + 1];
                 const auto& ret = next.Instruction;
                 if (next.IsBarrier() || next.Ruled || ret.mnemonic != ZYDIS_MNEMONIC_RET || ret.meta.branch_type != ZYDIS_BRANCH_TYPE_NEAR || ret.operand_width != 32)
                     return false;
                 const int advance = 8 + (ret.operand_count_visible ? std::uint16_t(next.Operands[0].imm.value.u) : 0);
-                // Pair the loads when LDP can advance ESP as well. After
-                // several pops keep independent offsets from the original ESP.
-                if (!pending && advance <= 252 && !(advance & 3))
+                if (!based && !pending && advance <= 252 && !(advance & 3))
                     a.ldp(result, Target, ptr_post(ESP.x(), advance));
                 else
                 {
-                    a.ldr(result, Stack(0));
-                    a.ldr(Target, Stack(4));
+                    if (pending < -256 || pending > 252)
+                        return false;
+                    a.ldp(result, Target, ptr(StackBase(), pending));
                     Offset(ESP, ESP, pending + advance);
                 }
                 Adjust(4, true);
@@ -3970,7 +4018,8 @@ namespace bjit::translate
                 {
                     break;
                 }
-                Push(dst.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && dst.imm.value.u == 1 ? Written : Read(dst, w8));
+                if (!StackPair(true))
+                    Push(dst.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && dst.imm.value.u == 1 ? Written : Read(dst, w8));
                 return;
             case ZYDIS_MNEMONIC_POP:
                 if (inst.operand_width != 32)
@@ -3979,7 +4028,7 @@ namespace bjit::translate
                 }
                 if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.reg.value != ZYDIS_REGISTER_ESP)
                 {
-                    if (PopReturn(Register(dst.reg.value)))
+                    if (StackPair(false) || PopReturn(Register(dst.reg.value)))
                         return;
                     const bool commit = !based && pending == 0 && EndsStackRun();
                     const auto slot = commit ? ptr_post(ESP.x(), 4) : Stack(0);
