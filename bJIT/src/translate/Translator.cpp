@@ -2,7 +2,6 @@
 
 #include "execute/BindingTable.hpp"
 #include "magnum/Counters.hpp"
-#include "magnum/T1.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/BlockRuleContext.hpp"
@@ -11,6 +10,7 @@
 #include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
 #include "xbe/Image.hpp"
+#include <bjit/magnum/T1.hpp>
 
 #if defined(__aarch64__)
 #include "translate/aarch64/Branches.hpp"

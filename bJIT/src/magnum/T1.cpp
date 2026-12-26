@@ -1,4 +1,4 @@
-#include "magnum/T1.hpp"
+#include <bjit/magnum/T1.hpp>
 
 #include "magnum/MaskedStackLoad.hpp"
 #include "translate/DecodedInstruction.hpp"
