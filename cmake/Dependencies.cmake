@@ -46,7 +46,7 @@ block()
             set(ASMJIT_STATIC ON)
         endif()
         # The synthetic guests in the tests and benchmarks are assembled as i386.
-        if(BJIT_TARGETS_AARCH64 AND (BJIT_BUILD_TESTS OR BJIT_BUILD_BENCHMARKS))
+        if(BJIT_TARGETS_AARCH64 AND (BJIT_BUILD_TESTS OR BJIT_BUILD_TEST_SUITE OR BJIT_BUILD_BENCHMARKS))
             set(ASMJIT_NO_FOREIGN OFF)
         else()
             set(ASMJIT_NO_FOREIGN ON)
