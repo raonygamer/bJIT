@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bjit/Export.hpp>
+
 #include <bjit/guest/Memory.hpp>
 #include <bjit/translate/Rule.hpp>
 
@@ -71,7 +73,7 @@ namespace bjit::magnum
     inline constexpr std::uint32_t MaxT1Rounds = 8;
 
     /// @return The passes the translator runs as Magnum T1, in order.
-    std::span<const GuestPass* const> GetT1Passes() noexcept;
+    BJIT_API std::span<const GuestPass* const> GetT1Passes() noexcept;
 
     /// Runs @p passes over @p block, in order, round after round until a round changes
     /// nothing or MaxT1Rounds have run.
@@ -79,14 +81,14 @@ namespace bjit::magnum
     /// @param block The block's instructions, rewritten in place.
     /// @param passes The passes to run.
     /// @return What the passes did.
-    T1Result RunT1(std::vector<translate::DecodedInstruction>& block, std::span<const GuestPass* const> passes);
+    BJIT_API T1Result RunT1(std::vector<translate::DecodedInstruction>& block, std::span<const GuestPass* const> passes);
 
     /// @param instruction An instruction of a block.
     /// @return Whether T1 must leave @p instruction as it is, with the guest's state exact
     ///         before it: one host code may see the state at (watched or hooked), one a
     ///         translation rule took, or one that ends a block, whose length the address it
     ///         goes on at depends on.
-    bool IsFrozen(const translate::DecodedInstruction& instruction) noexcept;
+    BJIT_API bool IsFrozen(const translate::DecodedInstruction& instruction) noexcept;
 
     /// Makes an instruction for a pass of T1, standing for guest instructions that start at
     /// @p address and take @p guestLength bytes.
@@ -96,12 +98,12 @@ namespace bjit::magnum
     /// @param request The instruction, as Zydis encodes it, in 32-bit mode.
     /// @return The instruction, marked Rewritten, or nothing where Zydis cannot encode
     ///         @p request or the result is not one i386 instruction.
-    std::optional<translate::DecodedInstruction> MakeInstruction(guest::Address address, std::uint8_t guestLength, const ZydisEncoderRequest& request);
+    BJIT_API std::optional<translate::DecodedInstruction> MakeInstruction(guest::Address address, std::uint8_t guestLength, const ZydisEncoderRequest& request);
 
     /// Encodes @p instruction again, for one T1 made, whose bytes are not the guest's.
     ///
     /// @param instruction The instruction.
     /// @param bytes Where its encoding goes.
     /// @return How many bytes of @p bytes it took, or zero where it could not be encoded.
-    std::size_t Encode(const translate::DecodedInstruction& instruction, std::span<std::uint8_t, ZYDIS_MAX_INSTRUCTION_LENGTH> bytes) noexcept;
+    BJIT_API std::size_t Encode(const translate::DecodedInstruction& instruction, std::span<std::uint8_t, ZYDIS_MAX_INSTRUCTION_LENGTH> bytes) noexcept;
 }

@@ -1,11 +1,11 @@
 #pragma once
 
 #include "execute/StubTable.hpp"
-#include "magnum/T1.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/DecodedInstruction.hpp"
 #include "translate/HostFeatures.hpp"
 #include "translate/RuleTable.hpp"
+#include <bjit/magnum/T1.hpp>
 
 #include <bjit/Error.hpp>
 

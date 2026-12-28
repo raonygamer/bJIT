@@ -3,7 +3,6 @@
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
 #include "magnum/StackForwarding.hpp"
-#include "magnum/T1.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/BlockRuleContext.hpp"
@@ -15,6 +14,7 @@
 #include "translate/WritePlan.hpp"
 #include "translate/amd64/WriteMarks.hpp"
 #include "xbe/Image.hpp"
+#include <bjit/magnum/T1.hpp>
 
 #include <bjit/Magnum.hpp>
 #include <bjit/guest/Execution.hpp>

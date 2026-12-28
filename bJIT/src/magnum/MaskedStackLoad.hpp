@@ -1,6 +1,6 @@
 #pragma once
 
-#include "magnum/T1.hpp"
+#include <bjit/magnum/T1.hpp>
 
 namespace bjit::magnum
 {
